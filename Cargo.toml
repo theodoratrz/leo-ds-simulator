@@ -2,5 +2,12 @@
 name = "catchup-simulator"
 version = "0.1.0"
 edition = "2024"
+description = "An orbit-aware catch-up mechanism for delay-tolerant networks" 
 
 [dependencies]
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+bincode = "1"
+rs_merkle = "1"
+sgp4 = "0.9"
+thiserror = "1"
