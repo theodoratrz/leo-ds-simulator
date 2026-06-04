@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
 use sha2::Digest;
-
 pub type NodeId = u64;
 pub type EpochId = u64;
 pub type Hash = [u8; 32];
@@ -88,6 +87,40 @@ impl Dag {
         
         hashed_event
     }
+
+    pub fn topo_sort(&self) -> Vec<Hash> {
+        let mut stack: Vec<Hash> = Vec::new();
+        let mut visited: HashSet<Hash> = HashSet::new();
+        let mut result: Vec<Hash> = Vec::new();
+        let mut sorted_tips: Vec<Hash> = self.current_tips.iter().cloned().collect();
+        sorted_tips.sort();
+
+        for tip in sorted_tips.iter().rev(){
+            stack.push(*tip);
+        }
+
+        while let Some(node) = stack.pop(){
+            if visited.contains(&node){
+                result.push(node);
+                continue;
+            }
+
+            visited.insert(node);
+            stack.push(node);
+
+            if let Some(event) = self.events.get(&node) {
+                let mut sorted_parents: Vec<Hash> = event.parents.iter().cloned().collect();
+                sorted_parents.sort();
+                for parent in sorted_parents.iter().rev(){ 
+                    if !visited.contains(parent){
+                        stack.push(*parent);
+                    }
+                }
+            }
+        }
+
+        return result;
+    }
 }
 
 #[cfg(test)]
@@ -133,5 +166,65 @@ mod tests{
         let hash1 = hash_event(&event1);
         let hash2 = hash_event(&event2);
         assert_ne!(hash1, hash2);
+    }
+
+    #[test]
+    fn insert_updates_tips_correctly(){
+        let mut dag = Dag::new();
+        let genesis_event = Event {
+            event_type: EventType:: Vote {
+                proposal_id: [0u8; 32],
+            },
+            epoch: 1,   
+            author: 2,
+            parents: vec![],
+        };
+
+        let hash1 = dag.insert_event(genesis_event.clone());
+        assert_eq!(dag.get_tips().len(), 1);
+        assert_eq!(dag.get_tips()[0].hash(), hash1);
+    }
+
+    #[test]
+    fn topo_sort_works_correctly(){
+        let mut dag = Dag::new();
+        let genesis_event = Event {
+            event_type: EventType:: Vote {
+                proposal_id: [0u8; 32],
+            },
+            epoch: 1,
+            author: 2,
+            parents: vec![],
+        };
+
+        let event1 = Event {
+            event_type: EventType:: Vote {
+                proposal_id: [0u8; 32],
+            },
+            epoch: 1,
+            author: 3,
+            parents: vec![genesis_event.hash()],
+        };
+
+        let event2 = Event {
+            event_type: EventType:: Vote {
+                proposal_id: [0u8; 32],
+            },
+            epoch: 1,   
+            author: 4,
+            parents: vec![genesis_event.hash()],
+        };
+
+        let hash1 = dag.insert_event(genesis_event.clone());
+        let hash2 = dag.insert_event(event1);
+        let hash3 = dag.insert_event(event2);
+        let sorted = dag.topo_sort();
+        if hash2 < hash3 {
+            assert_eq!(sorted, vec![hash1, hash2, hash3]);
+        } else {
+            assert_eq!(sorted, vec![hash1, hash3, hash2]);
+        }
+
+        assert_eq!(sorted.len(), 3);
     }
 }
