@@ -121,6 +121,16 @@ impl Dag {
 
         return result;
     }
+
+    pub fn get_events_since(&self, last_known_head: &Hash) -> Vec<Hash> {
+
+        let sorted: Vec<Hash> = self.topo_sort();
+        let pos = sorted.iter().position(|h| h == last_known_head);
+        match pos {
+            Some(i) => sorted[i + 1..].to_vec(),
+            None => vec![],
+        }
+    }
 }
 
 #[cfg(test)]
@@ -226,5 +236,42 @@ mod tests{
         }
 
         assert_eq!(sorted.len(), 3);
+    }
+
+    #[test]
+    fn get_events_since_works_correctly(){
+        let mut dag = Dag::new();
+        let genesis_event = Event {
+            event_type: EventType:: Vote {
+                proposal_id: [0u8; 32],
+            },
+            epoch: 1,
+            author: 2,
+            parents: vec![],
+        };
+
+        let event1 = Event {
+            event_type: EventType:: Vote {
+                proposal_id: [0u8; 32],
+            },
+            epoch: 1,
+            author: 3,
+            parents: vec![genesis_event.hash()],
+        };
+
+        let event2 = Event {
+            event_type: EventType:: Vote {
+                proposal_id: [0u8; 32],
+            },
+            epoch: 1,
+            author: 4,
+            parents: vec![event1.hash()],
+        };
+
+        let hash1 = dag.insert_event(genesis_event.clone());
+        let hash2 = dag.insert_event(event1);
+        let hash3 = dag.insert_event(event2);
+        let events_since = dag.get_events_since(&hash2);
+        assert_eq!(events_since, vec![hash3]);
     }
 }
