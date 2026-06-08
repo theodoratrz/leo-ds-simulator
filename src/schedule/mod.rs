@@ -1,6 +1,6 @@
 use crate::dag::NodeId;
 
-struct ScheduleEntry {
+pub struct ScheduleEntry {
     peer: NodeId,
     window_start: u64,
     window_duration: u64,
@@ -20,7 +20,7 @@ impl ScheduleEntry {
     }
 }
 
-struct Schedule {
+pub struct Schedule {
     entries: Vec<ScheduleEntry>,
 }
 

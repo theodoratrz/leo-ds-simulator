@@ -2,13 +2,13 @@ use std::collections::HashMap;
 
 use crate::dag::{Dag, EpochId, Event, Hash, NodeId};
 
-struct PeerState {
+pub struct PeerState {
     last_known_head: Hash,
     sync_complete: bool,
     last_sync_epoch: EpochId,
 }
 
-struct SyncManager {
+pub struct SyncManager {
     peer_states: HashMap<NodeId, PeerState>,
 }
 
