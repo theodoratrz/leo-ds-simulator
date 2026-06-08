@@ -131,6 +131,19 @@ impl Dag {
             None => vec![],
         }
     }
+
+    pub fn prune_below(&mut self, tips: &[Hash]){
+        let sorted_dag =  self.topo_sort();
+
+        // what's the earliest position in the sorted DAG where a snapshot tip appears?
+        let slice = tips.iter()
+            .filter_map(|t| sorted_dag.iter().position(|h| h == t))
+            .min().unwrap_or(0);
+
+        let keep: HashSet<Hash> = sorted_dag[slice..].iter().cloned().collect();
+        self.events.retain(|hash, _| keep.contains(hash));
+
+    }
 }
 
 #[cfg(test)]
