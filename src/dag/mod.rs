@@ -122,14 +122,25 @@ impl Dag {
         return result;
     }
 
-    pub fn get_events_since(&self, last_known_head: &Hash) -> Vec<Hash> {
-
+    pub fn get_events_since(&self, last_known_head: &Hash) -> Vec<Event> {
         let sorted: Vec<Hash> = self.topo_sort();
         let pos = sorted.iter().position(|h| h == last_known_head);
         match pos {
-            Some(i) => sorted[i + 1..].to_vec(),
+            Some(i) => sorted[i + 1..]
+                .iter()
+                .filter_map(|h| self.events.get(h))
+                .cloned()
+                .collect(),
             None => vec![],
         }
+    }
+
+    pub fn get_all_events(&self) -> Vec<Event> {
+        self.topo_sort()
+            .iter()
+            .filter_map(|h| self.events.get(h))
+            .cloned()
+            .collect()
     }
 
     pub fn prune_below(&mut self, tips: &[Hash]){
@@ -285,6 +296,7 @@ mod tests{
         let hash2 = dag.insert_event(event1);
         let hash3 = dag.insert_event(event2);
         let events_since = dag.get_events_since(&hash2);
-        assert_eq!(events_since, vec![hash3]);
+        assert_eq!(events_since.len(), 1);
+        assert_eq!(events_since[0].author, 4);
     }
 }
