@@ -111,6 +111,20 @@ impl Node {
             self.snapshots.remove(0);
         }
     }
+
+    pub fn events_to_send(&self, peer_last_known_head: Option<Hash>) -> Vec<Event> {
+        match peer_last_known_head {
+            Some(head) => self.dag.get_events_since(&head),
+            None => self.dag.get_all_events(),
+        }
+    }
+
+    pub fn receive_events(&mut self, events: Vec<Event>) {
+        for event in events {
+            self.dag.insert_event(event.clone());
+            self.global_stream.push(event);
+        }
+    }
 }
 
 #[test]
