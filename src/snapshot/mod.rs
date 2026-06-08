@@ -3,10 +3,10 @@ use std::collections::HashSet;
 use crate::dag::{EpochId, Hash, NodeId};
 
 pub struct Snapshot {
-    membership: HashSet<NodeId>,
-    epoch: EpochId ,
-    dag_tips: Vec<Hash>,
-    pending_proposals: Vec<Hash>,
+    pub membership: HashSet<NodeId>,
+    pub epoch: EpochId,
+    pub dag_tips: Vec<Hash>,
+    pub pending_proposals: Vec<Hash>,
 }
 
 impl Snapshot {
