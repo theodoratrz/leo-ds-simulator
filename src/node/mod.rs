@@ -1,4 +1,4 @@
-use std::{collections::HashSet, ops::Add};
+use std::{collections::HashSet};
 
 use crate::{dag::{Dag, EpochId, Event, EventType::{Commit, MembershipProposal, Reject, Vote}, Hash, MembershipAction, NodeId}, mls_interface::{MlsInterface, MlsMock}, quorum::Quorum, schedule::Schedule, snapshot::Snapshot, stream::{GlobalStream, LocalStream}, sync::SyncManager};
 
