@@ -2,6 +2,7 @@ use std::{collections::HashSet, ops::Add};
 
 use crate::{dag::{Dag, EpochId, Event, EventType::{Commit, MembershipProposal, Reject, Vote}, Hash, MembershipAction, NodeId}, mls_interface::{MlsInterface, MlsMock}, quorum::Quorum, schedule::Schedule, snapshot::Snapshot, stream::{GlobalStream, LocalStream}, sync::SyncManager};
 
+const MAX_SNAPSHOTS: usize = 3;
 pub struct Node {
     node_id: NodeId,
     current_epoch: EpochId,
@@ -99,6 +100,16 @@ impl Node {
             pending_proposals: vec![],
         };
         self.snapshots.push(snapshot);
+        self.prune_dag();
+    }
+
+    pub fn prune_dag(&mut self) {
+        if self.snapshots.len() > MAX_SNAPSHOTS {
+            if let Some(oldest) = self.snapshots.first() {
+                self.dag.prune_below(&oldest.dag_tips.clone());
+            }
+            self.snapshots.remove(0);
+        }
     }
 }
 
@@ -128,4 +139,13 @@ fn test_capture_snapshot() {
     assert_eq!(snapshot.epoch, 0);
     assert!(snapshot.membership.contains(&2));
     assert!(snapshot.membership.contains(&3));
+}
+
+#[test]
+pub fn test_prune(){
+    let mut node = Node::new(1, 3);
+    for i in 0..MAX_SNAPSHOTS + 1 {
+        node.capture_snapshot();
+    }
+    assert_eq!(node.snapshots.len(), MAX_SNAPSHOTS);
 }
