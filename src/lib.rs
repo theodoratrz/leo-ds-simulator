@@ -7,3 +7,4 @@ pub mod schedule;
 pub mod mls_interface;
 pub mod sync;
 pub mod node;
+pub mod simulator;
