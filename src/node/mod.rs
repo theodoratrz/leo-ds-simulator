@@ -34,6 +34,10 @@ impl Node {
         }
     }
 
+    pub fn get_tip(&self) -> Option<Hash> {
+        self.dag.get_tip_hashes().last().cloned()
+    }
+    
     pub fn propose_membership(&mut self, target: NodeId, action: MembershipAction) -> Hash{
         let proposed_event = Event {
             event_type: MembershipProposal {
