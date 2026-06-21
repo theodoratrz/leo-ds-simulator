@@ -1,8 +1,8 @@
-use std::fs;
+use std::{collections::HashMap, fs};
 
 use serde::Serialize;
 
-use crate::{dag::NodeId, simulator::ablation::{ProposalMetric, SimConfig}};
+use crate::{dag::{NodeId, Hash}, simulator::ablation::{SimConfig}};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct WindowMetrics {
@@ -32,4 +32,21 @@ impl ExperimentMetrics{
         
         
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub enum ProposalStatus {
+    Pending,
+    Rejected { at_ms: u64 },
+    Committed,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProposalMetric {
+    pub proposal_hash: Hash,
+    pub proposer: NodeId,
+    pub target: NodeId,
+    pub created_at_ms: u64,
+    pub status: ProposalStatus,
+    pub node_committed_at_ms: HashMap<NodeId, u64>,
 }
