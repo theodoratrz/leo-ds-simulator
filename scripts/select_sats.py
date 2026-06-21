@@ -41,11 +41,13 @@ NODES_OUT = Path("data/nodes.json")
 
 # 53 deg operational shell: mean motion fixes altitude, inclination fixes the
 # shell. Both are needed -- altitude alone does not identify a shell.
-MM_LO, MM_HI = 15.05, 15.15
+#MM_LO, MM_HI = 15.05, 15.15
+#INC_LO, INC_HI = 53.0, 53.3
+MM_LO, MM_HI = 15.8, 16.2
 INC_LO, INC_HI = 53.0, 53.3
 
 # Selection is done over a 6 h window; long enough to see contacts recur.
-HOURS = 6.0
+HOURS = 24.0
 STEP_S = 30.0
 EARTH_RADIUS_KM = 6371.0
 EARTH_MARGIN_KM = 100.0
