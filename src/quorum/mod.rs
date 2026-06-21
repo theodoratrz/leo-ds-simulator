@@ -39,7 +39,7 @@ impl Quorum {
 
     pub fn has_rejected(&self, proposal_id: &Hash) -> bool {
         if let Some(voters) = self.votes_rejected.get(proposal_id) {
-            return voters.len() >= self.required_nodes;
+            return voters.len() >= self.total_nodes - self.required_nodes;
         }
         return false;
     }

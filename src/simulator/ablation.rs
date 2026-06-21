@@ -1,11 +1,14 @@
 use serde::Serialize;
 
+use crate::{dag::{Hash, MembershipAction, NodeId}, simulator::metrics::WindowMetrics};
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SimConfig {
     pub mode: SimMode,
     pub node_count: usize,
     pub partition: Option<PartitionSpec>,
-
+    pub goal: Option<ExperimentGoal>,
+    pub use_precomputation: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -22,6 +25,23 @@ pub enum SimMode {
     NaiveExchange,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub enum ExperimentGoal {
+    E1 {
+        proposer: NodeId,
+        target: NodeId,
+        action: MembershipAction,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProposalMetric {
+    pub proposal_hash: Hash,
+    pub created_at_ms: u64,
+    pub quorum_reached_at_ms: Option<u64>,
+    pub committed_at_ms: Option<u64>,
+}
+
 impl SimConfig {
     pub fn e1(node_count: usize, drop_probability: f64, seed: u64) -> Self {
         SimConfig {
@@ -30,16 +50,30 @@ impl SimConfig {
             partition: Some(PartitionSpec { 
                 drop_probability,
                 seed,
-            })
+            }),
+            goal: Some(ExperimentGoal::E1 {
+                proposer: 0,
+                target: 1,
+                action: MembershipAction::Add,
+            }),
+            use_precomputation: true,
         }
-    } 
+    }
+
+    pub fn e1_no_precomp(node_count: usize, drop_probability: f64, seed: u64) -> Self {
+        let mut config = SimConfig::e1(node_count, drop_probability, seed);
+        config.use_precomputation = false;  // Toggle OFF
+        config
+    }
 
     pub fn e2(node_count: usize) -> Self {
-            SimConfig {
-                mode: SimMode::Normal,
-                node_count,
-                partition: None,
-            }
+        SimConfig {
+            mode: SimMode::Normal,
+            node_count,
+            partition: None,
+            goal: None,
+            use_precomputation: false,
+        }
     }
 
     pub fn e3(node_count: usize) -> Self {
@@ -47,6 +81,8 @@ impl SimConfig {
             mode: SimMode::Normal,
             node_count,
             partition: None,
+            goal: None,
+            use_precomputation: false,
+        }
     }
-}
 }

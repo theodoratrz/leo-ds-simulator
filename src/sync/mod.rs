@@ -38,6 +38,10 @@ impl SyncManager {
         peer_state.last_sync_epoch = epoch;
         peer_state.sync_complete = true;
     }
+
+    pub fn get_last_known_head(&self, peer: NodeId) -> Option<Hash> {
+        self.peer_states.get(&peer).map(|s| s.last_known_head)
+    }
 }
 
 #[test]

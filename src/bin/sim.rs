@@ -4,39 +4,32 @@ use catchup_simulator::node::{Node};
 use catchup_simulator::simulator::metrics::ExperimentMetrics;
 
 fn main() {
-    // Expected: sim <experiment> <trace_path> <output_path> <node_count> [drop_probability] [seed] [mode]
     let args: Vec<String> = std::env::args().collect();
+    let trace_path = args.get(1).expect("Usage: sim <trace_path> [experiment] [output_path] [drop_prob] [seed] [mode]");
+    let experiment = args.get(2).map(|s| s.as_str()).unwrap_or("e1");
+    let output_path = args.get(3).map(|s| s.as_str()).unwrap_or("metrics.json");
+    let drop_probability = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0.5);
+    let seed = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(42u64);
+    let mode_arg = args.get(6).map(|s| s.as_str()).unwrap_or("normal");
 
-    let node_count = args[4].parse().unwrap();
+    let (windows, node_count) = ContactWindow::load_contact_trace(trace_path);
 
-    // Build the experiment config based on the experiment
-    let mut config = match args[1].as_str() {
-        "e1" => {
-            // parse them inside because they only exist here 
-            let drop_probability: f64 = args[5].parse().unwrap();
-            let seed: u64 = args[6].parse().unwrap();
-            SimConfig::e1(node_count, drop_probability,seed)
-        }
+    // Build config based on experiment type
+    let mut config = match experiment {
+        "e1" => SimConfig::e1(node_count, drop_probability, seed),
+        "e1_no_precomp" => SimConfig::e1_no_precomp(node_count, drop_probability, seed),
         "e2" => SimConfig::e2(node_count),
         "e3" => SimConfig::e3(node_count),
-        _ => panic!("unkown experiment!"),
-    };
-    let mode_arg = match args[1].as_str() {
-        "e1" => args.get(7),
-        _ => args.get(5),
+        _ => panic!("unknown experiment: {}", experiment),
     };
 
-    if let Some(mode) = mode_arg {
-        config.mode = match mode.as_str() {
-            "ablation" => SimMode::Ablation,
-            "centralised" => SimMode::Centralised,
-            "naive" => SimMode::NaiveExchange,
-            _ => SimMode::Normal,
-        };
-    }
-
-    // Load contact trace
-    let windows = ContactWindow::load_contact_trace(&args[2]);
+    // Parse mode if provided
+    config.mode = match mode_arg {
+        "ablation" => SimMode::Ablation,
+        "centralised" => SimMode::Centralised,
+        "naive" => SimMode::NaiveExchange,
+        _ => SimMode::Normal,
+    };
 
     // Build nodes
     let mut nodes = std::collections::HashMap::new();
@@ -46,8 +39,13 @@ fn main() {
 
     // Create simulator and run
     let mut simulator = catchup_simulator::simulator::harness::Simulator::new(nodes, windows, config);
+    // Bootstrap for E1
+    // if experiment == "e1" {
+    //     simulator.bootstrap_e1();
+    // }
+
     simulator.run();
 
     // Write results
-    ExperimentMetrics::write_results(&simulator.metrics, &args[3]);
+    ExperimentMetrics::write_results(&simulator.metrics, output_path);
 }

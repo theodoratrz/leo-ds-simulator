@@ -2,9 +2,9 @@ use std::fs;
 
 use serde::Serialize;
 
-use crate::{dag::NodeId, simulator::ablation::SimConfig};
+use crate::{dag::NodeId, simulator::ablation::{ProposalMetric, SimConfig}};
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct WindowMetrics {
     pub window_id: usize,
     pub node_a: NodeId,
@@ -22,6 +22,7 @@ pub struct ExperimentMetrics {
     pub catch_up_latency_ms: Vec<u64>,
     pub convergence_time_ms: Vec<u64>,
     pub epoch_correctness: Vec<bool>,
+    pub proposal_timeline: Vec<ProposalMetric>,
 }
 
 impl ExperimentMetrics{
