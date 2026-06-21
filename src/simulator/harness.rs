@@ -2,7 +2,7 @@
 
     use rand::{Rng, SeedableRng, rngs::StdRng};
 
-    use crate::{dag::{Event, EventType, Hash, MembershipAction, NodeId}, node::Node, simulator::{ablation::{ExperimentGoal, ProposalMetric, SimConfig}, contact::ContactWindow, metrics::{ExperimentMetrics, WindowMetrics}}};
+    use crate::{dag::{Event, EventType, Hash, MembershipAction, NodeId}, node::Node, simulator::{ablation::{ExperimentGoal, SimConfig, SimMode}, contact::ContactWindow, metrics::{ExperimentMetrics, ProposalMetric, ProposalStatus, WindowMetrics}}};
 
     pub struct Simulator {
         pub nodes: HashMap<NodeId, Node>,
@@ -40,10 +40,42 @@
                 // Track the proposal
                 self.proposal_timeline.insert(proposal_hash, ProposalMetric {
                     proposal_hash,
+                    proposer,
+                    target,
                     created_at_ms: self.clock,
-                    quorum_reached_at_ms: None,
-                    committed_at_ms: None,
+                    status: ProposalStatus::Pending,
+                    node_committed_at_ms: HashMap::new(),
                 });
+            }
+        }
+
+        fn update_proposal_metrics_from_events(&mut self, events: &[Event], node_id: NodeId, clock: u64) {
+            for event in events {
+                match &event.event_type {
+                    EventType::Commit { proposals, .. } => {
+                        for proposal_hash in proposals {
+                            if let Some(metric) = self.proposal_timeline.get_mut(proposal_hash) {
+                                metric.node_committed_at_ms.insert(node_id, clock);
+                                if metric.status == ProposalStatus::Pending {
+                                    metric.status = ProposalStatus::Committed;
+                                }
+                            }
+                        }
+                    }
+                    EventType::Reject { proposal_id } => {
+                        // Check if reject quorum is met
+                        if let Some(node) = self.nodes.get(&node_id) {
+                            if node.quorum.has_rejected(proposal_id) {
+                                if let Some(metric) = self.proposal_timeline.get_mut(proposal_id) {
+                                    if metric.status == ProposalStatus::Pending {
+                                        metric.status = ProposalStatus::Rejected { at_ms: clock };
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
 
@@ -71,7 +103,6 @@
             }
             
             eprintln!("Loop complete, converting metrics...");
-            self.finalize_proposal_timeline();
             self.metrics.proposal_timeline = self.proposal_timeline.values().cloned().collect();
             eprintln!("Done.");
         }
@@ -88,73 +119,133 @@
 
         // Simulates a single contact window between two nodes.
         pub fn run_contact(&mut self, window: &ContactWindow) {
-        // Calculate events to transfer based on mode
-        let (events_a_to_b, events_b_to_a) = if self.config.use_precomputation {
-            // ON mode: use pre-computed heads from sync manager
-            let events_a_to_b = {
-                let node_a = self.nodes.get(&window.node_a).unwrap();
-                let tip = node_a.sync_manager.get_last_known_head(window.node_b);
-                node_a.events_to_send(tip)
+            if self.config.mode == SimMode::Centralised {
+                // Only send new events (from last contact onwards)
+                let events_a_to_b = {
+                    let node_a = self.nodes.get(&window.node_a).unwrap();
+                    let tip = node_a.sync_manager.get_last_known_head(window.node_b);
+                    node_a.events_to_send(tip)  // Only send events node_b is missing
+                };
+                
+                let events_b_to_a = {
+                    let node_b = self.nodes.get(&window.node_b).unwrap();
+                    let tip = node_b.sync_manager.get_last_known_head(window.node_a);
+                    node_b.events_to_send(tip)  // Only send events node_a is missing
+                };
+                
+                self.nodes.get_mut(&window.node_b).unwrap().receive_events(events_a_to_b.clone());
+                self.nodes.get_mut(&window.node_a).unwrap().receive_events(events_b_to_a.clone());
+                
+                let new_events_a = self.nodes.get_mut(&window.node_a).unwrap().process_events();
+                let new_events_b = self.nodes.get_mut(&window.node_b).unwrap().process_events();
+
+                self.update_proposal_metrics_from_events(&new_events_a, window.node_a, self.clock);
+                self.update_proposal_metrics_from_events(&new_events_b, window.node_b, self.clock);
+                
+                self.nodes.get_mut(&window.node_a).unwrap().rebuild_merkle_tree();
+                self.nodes.get_mut(&window.node_b).unwrap().rebuild_merkle_tree();
+                
+                let node_a_tip = self.nodes.get(&window.node_a).unwrap().get_tip();
+                let node_b_tip = self.nodes.get(&window.node_b).unwrap().get_tip();
+                
+                if let Some(node) = self.nodes.get_mut(&window.node_a) {
+                    if let Some(tip) = node_b_tip {
+                        node.sync_manager.update_peer_state(window.node_b, tip, node.current_epoch);
+                    }
+                }
+                
+                if let Some(node) = self.nodes.get_mut(&window.node_b) {
+                    if let Some(tip) = node_a_tip {
+                        node.sync_manager.update_peer_state(window.node_a, tip, node.current_epoch);
+                    }
+                }
+                
+                // Record metrics
+                let events_transferred = events_a_to_b.len() + events_b_to_a.len();
+                let window_metrics = WindowMetrics {
+                    window_id: self.metrics.windows.len(),
+                    node_a: window.node_a,
+                    node_b: window.node_b,
+                    events_transferred,
+                    bytes_transferred: 0,
+                    sync_complete: true,
+                    window_utilisation: 1.0,
+                };
+                
+                self.metrics.windows.push(window_metrics);
+                return;
+            }
+            
+            // Protocol mode (Ablation or Normal with pre-computation flag)
+            let (events_a_to_b, events_b_to_a) = if self.config.use_precomputation {
+                // ON mode: use pre-computed heads from sync manager
+                let events_a_to_b = {
+                    let node_a = self.nodes.get(&window.node_a).unwrap();
+                    let tip = node_a.sync_manager.get_last_known_head(window.node_b);
+                    node_a.events_to_send(tip)
+                };
+                
+                let events_b_to_a = {
+                    let node_b = self.nodes.get(&window.node_b).unwrap();
+                    let tip = node_b.sync_manager.get_last_known_head(window.node_a);
+                    node_b.events_to_send(tip)
+                };
+                
+                (events_a_to_b, events_b_to_a)
+            } else {
+                // OFF mode: rebuild trees and negotiate via Merkle
+                self.nodes.get_mut(&window.node_a).unwrap().rebuild_merkle_tree();
+                self.nodes.get_mut(&window.node_b).unwrap().rebuild_merkle_tree();
+                
+                self.negotiate_missing_events(window.node_a, window.node_b)
             };
             
-            let events_b_to_a = {
-                let node_b = self.nodes.get(&window.node_b).unwrap();
-                let tip = node_b.sync_manager.get_last_known_head(window.node_a);
-                node_b.events_to_send(tip)
-            };
+            // Receive events
+            self.nodes.get_mut(&window.node_b).unwrap().receive_events(events_a_to_b.clone());
+            self.nodes.get_mut(&window.node_a).unwrap().receive_events(events_b_to_a.clone());
             
-            (events_a_to_b, events_b_to_a)
-        } else {
-            // OFF mode: rebuild trees and negotiate via Merkle
+            // Process events (voting, quorum, commits)
+            let new_events_a = self.nodes.get_mut(&window.node_a).unwrap().process_events();
+            let new_events_b = self.nodes.get_mut(&window.node_b).unwrap().process_events();
+
+            self.update_proposal_metrics_from_events(&new_events_a, window.node_a, self.clock);
+            self.update_proposal_metrics_from_events(&new_events_b, window.node_b, self.clock);
+            
+            // Rebuild trees after processing (for snapshots and next window)
             self.nodes.get_mut(&window.node_a).unwrap().rebuild_merkle_tree();
             self.nodes.get_mut(&window.node_b).unwrap().rebuild_merkle_tree();
             
-            self.negotiate_missing_events(window.node_a, window.node_b)
-        };
-        
-        // Receive events
-        self.nodes.get_mut(&window.node_b).unwrap().receive_events(events_a_to_b.clone());
-        self.nodes.get_mut(&window.node_a).unwrap().receive_events(events_b_to_a.clone());
-        
-        // Process events (voting, quorum, commits)
-        self.nodes.get_mut(&window.node_a).unwrap().process_events();
-        self.nodes.get_mut(&window.node_b).unwrap().process_events();
-        
-        // Rebuild trees after processing (for snapshots and next window)
-        self.nodes.get_mut(&window.node_a).unwrap().rebuild_merkle_tree();
-        self.nodes.get_mut(&window.node_b).unwrap().rebuild_merkle_tree();
-        
-        // Capture tips
-        let node_a_tip = self.nodes.get(&window.node_a).unwrap().get_tip();
-        let node_b_tip = self.nodes.get(&window.node_b).unwrap().get_tip();
-        
-        // Update per-peer state
-        if let Some(node) = self.nodes.get_mut(&window.node_a) {
-            if let Some(tip) = node_b_tip {
-                node.sync_manager.update_peer_state(window.node_b, tip, node.current_epoch);
+            // Capture tips
+            let node_a_tip = self.nodes.get(&window.node_a).unwrap().get_tip();
+            let node_b_tip = self.nodes.get(&window.node_b).unwrap().get_tip();
+            
+            // Update per-peer state
+            if let Some(node) = self.nodes.get_mut(&window.node_a) {
+                if let Some(tip) = node_b_tip {
+                    node.sync_manager.update_peer_state(window.node_b, tip, node.current_epoch);
+                }
             }
-        }
-        
-        if let Some(node) = self.nodes.get_mut(&window.node_b) {
-            if let Some(tip) = node_a_tip {
-                node.sync_manager.update_peer_state(window.node_a, tip, node.current_epoch);
+            
+            if let Some(node) = self.nodes.get_mut(&window.node_b) {
+                if let Some(tip) = node_a_tip {
+                    node.sync_manager.update_peer_state(window.node_a, tip, node.current_epoch);
+                }
             }
+            
+            // Record metrics
+            let events_transferred = events_a_to_b.len() + events_b_to_a.len();
+            let window_metrics = WindowMetrics {
+                window_id: self.metrics.windows.len(),
+                node_a: window.node_a,
+                node_b: window.node_b,
+                events_transferred,
+                bytes_transferred: 0,
+                sync_complete: true,
+                window_utilisation: 1.0,
+            };
+            
+            self.metrics.windows.push(window_metrics);
         }
-        
-        // Record metrics
-        let events_transferred = events_a_to_b.len() + events_b_to_a.len();
-        let window_metrics = WindowMetrics {
-            window_id: self.metrics.windows.len(),
-            node_a: window.node_a,
-            node_b: window.node_b,
-            events_transferred,
-            bytes_transferred: 0,
-            sync_complete: true,
-            window_utilisation: 1.0,
-        };
-        
-        self.metrics.windows.push(window_metrics);
-    }
 
         pub fn check_and_propose_for_goal(&mut self) {
             let goal = self.config.goal.clone();
@@ -175,88 +266,42 @@
             }
         }
 
-        pub fn extract_proposal_timeline(&self) -> Vec<ProposalMetric> {
-        let mut timeline = vec![];
-        
-        // Get all events from all nodes' global streams
-        for node in self.nodes.values() {
-            for event in node.global_stream.get_events() {
-                // If it's a proposal, create a metric entry
-                if let EventType::MembershipProposal { .. } = event.event_type {
-                    let proposal_hash = event.hash();
-                    timeline.push(ProposalMetric {
-                        proposal_hash,
-                        created_at_ms: self.clock,  
-                        quorum_reached_at_ms: None,
-                        committed_at_ms: None,
-                    });
-                }
+
+        fn negotiate_missing_events(&self,node_a_id: NodeId,node_b_id: NodeId,) -> (Vec<Event>, Vec<Event>) {
+            let node_a = self.nodes.get(&node_a_id).unwrap();
+            let node_b = self.nodes.get(&node_b_id).unwrap();
+            
+            let root_a = node_a.get_merkle_root();
+            let root_b = node_b.get_merkle_root();
+            
+            if root_a == root_b {
+                return (vec![], vec![]);
             }
+            
+            let leaves_a = node_a.get_merkle_leaves();
+            let leaves_b = node_b.get_merkle_leaves();
+            
+            let leaves_a_set: std::collections::HashSet<_> = leaves_a.iter().copied().collect();
+            let leaves_b_set: std::collections::HashSet<_> = leaves_b.iter().copied().collect();
+            
+            let missing_at_b: Vec<_> = leaves_a.iter()
+                .filter(|h| !leaves_b_set.contains(*h))
+                .copied()
+                .collect();
+            
+            let missing_at_a: Vec<_> = leaves_b.iter()
+                .filter(|h| !leaves_a_set.contains(*h))
+                .copied()
+                .collect();
+            
+            let events_a_to_b: Vec<Event> = missing_at_b.iter()
+                .filter_map(|h| node_a.dag.get_event(h).cloned())
+                .collect();
+            
+            let events_b_to_a: Vec<Event> = missing_at_a.iter()
+                .filter_map(|h| node_b.dag.get_event(h).cloned())
+                .collect();
+            
+            (events_a_to_b, events_b_to_a)
         }
-        
-        timeline
-    }
-
-    pub fn finalize_proposal_timeline(&mut self) {
-
-        let proposal_hashes: Vec<_> = self.proposal_timeline.keys().cloned().collect();
-        // For each tracked proposal, scan all nodes' quorum state
-        for proposal_hash in proposal_hashes {
-            for node in self.nodes.values() {
-                if let Some(voters) = node.quorum.votes_received.get(&proposal_hash) {
-                    if voters.len() >= node.quorum.required_nodes {
-                        // Quorum was reached
-                        if let Some(metric) = self.proposal_timeline.get_mut(&proposal_hash) {
-                            if metric.quorum_reached_at_ms.is_none() {
-                                metric.quorum_reached_at_ms = Some(self.clock);
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    fn negotiate_missing_events(
-    &self,
-    node_a_id: NodeId,
-    node_b_id: NodeId,
-) -> (Vec<Event>, Vec<Event>) {
-    let node_a = self.nodes.get(&node_a_id).unwrap();
-    let node_b = self.nodes.get(&node_b_id).unwrap();
-    
-    let root_a = node_a.get_merkle_root();
-    let root_b = node_b.get_merkle_root();
-    
-    if root_a == root_b {
-        return (vec![], vec![]);
-    }
-    
-    let leaves_a = node_a.get_merkle_leaves();
-    let leaves_b = node_b.get_merkle_leaves();
-    
-    let leaves_a_set: std::collections::HashSet<_> = leaves_a.iter().copied().collect();
-    let leaves_b_set: std::collections::HashSet<_> = leaves_b.iter().copied().collect();
-    
-    let missing_at_b: Vec<_> = leaves_a.iter()
-        .filter(|h| !leaves_b_set.contains(*h))
-        .copied()
-        .collect();
-    
-    let missing_at_a: Vec<_> = leaves_b.iter()
-        .filter(|h| !leaves_a_set.contains(*h))
-        .copied()
-        .collect();
-    
-    let events_a_to_b: Vec<Event> = missing_at_b.iter()
-        .filter_map(|h| node_a.dag.get_event(h).cloned())
-        .collect();
-    
-    let events_b_to_a: Vec<Event> = missing_at_a.iter()
-        .filter_map(|h| node_b.dag.get_event(h).cloned())
-        .collect();
-    
-    (events_a_to_b, events_b_to_a)
-}
     }

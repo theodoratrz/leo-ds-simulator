@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::Serialize;
 
 use crate::{dag::{Hash, MembershipAction, NodeId}, simulator::metrics::WindowMetrics};
@@ -17,7 +19,7 @@ pub struct PartitionSpec {
     pub seed: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum SimMode {
     Normal,
     Ablation,
@@ -32,14 +34,6 @@ pub enum ExperimentGoal {
         target: NodeId,
         action: MembershipAction,
     },
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ProposalMetric {
-    pub proposal_hash: Hash,
-    pub created_at_ms: u64,
-    pub quorum_reached_at_ms: Option<u64>,
-    pub committed_at_ms: Option<u64>,
 }
 
 impl SimConfig {

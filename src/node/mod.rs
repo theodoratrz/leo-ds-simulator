@@ -17,6 +17,8 @@ pub struct Node {
     pub membership: HashSet<NodeId>,
     pub proposed_targets: HashSet<NodeId>,
     pub merkle_tree: Option<MerkleTree>,
+    pub committed_proposals: HashSet<Hash>, 
+    pub last_processed_idx: usize,
 }
 
 impl Node {
@@ -35,6 +37,8 @@ impl Node {
             membership: HashSet::new(),
             proposed_targets: HashSet::new(),
             merkle_tree: None,
+            committed_proposals: HashSet::new(),
+            last_processed_idx: 0,
         }
     }
 
@@ -81,9 +85,9 @@ impl Node {
     }
 
     pub fn try_commit(&mut self, proposal_id: Hash, action: MembershipAction, target: NodeId) {
-        if self.quorum.has_quorum(&proposal_id){
+        if self.quorum.has_quorum(&proposal_id) && !self.committed_proposals.contains(&proposal_id) {
             let commit_event = Event {
-                event_type: Commit { proposals: vec![proposal_id], new_epoch_id: self.current_epoch },
+                event_type: Commit { proposals: vec![proposal_id], new_epoch_id: self.current_epoch + 1 },
                 epoch: self.current_epoch,
                 author: self.node_id,
                 parents: self.dag.get_tip_hashes(),
@@ -96,6 +100,7 @@ impl Node {
                 MembershipAction::Add => { self.membership.insert(target); },
                 MembershipAction::Remove => { self.membership.remove(&target); },
             };
+            self.committed_proposals.insert(proposal_id);
             self.capture_snapshot();
         }
     }
@@ -134,11 +139,13 @@ impl Node {
         }
     }
 
-    pub fn process_events(&mut self) {
+    pub fn process_events(&mut self) -> Vec<Event> {
         let events = self.global_stream.get_events().clone();
+        let new_events: Vec<Event> = events[self.last_processed_idx..].to_vec();
+        self.last_processed_idx = events.len();
         
         // Phase 1: Process all received events and record votes
-        for event in &events {
+        for event in &new_events {
             match &event.event_type {
                 EventType::MembershipProposal { target, action } => {
                     if event.epoch == self.current_epoch {
@@ -179,18 +186,7 @@ impl Node {
                 }
             }
         }
-
-        let proposal_hashes: Vec<_> = self.quorum.votes_received.keys().cloned().collect();
-        for proposal_hash in proposal_hashes {
-            let vote_count = self.quorum.votes_received.get(&proposal_hash).map(|v| v.len()).unwrap_or(0);
-            eprintln!("Node {}: proposal {:?} has {} votes (quorum={}, need {})", 
-                self.node_id, 
-                &proposal_hash[..8],
-                vote_count,
-                self.quorum.has_quorum(&proposal_hash),
-                self.quorum.required_nodes
-            );
-        }
+        new_events
     }
 
     pub fn rebuild_merkle_tree(&mut self) {
