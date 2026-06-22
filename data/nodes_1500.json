@@ -1,0 +1,56 @@
+[
+  {
+    "node_id": 0,
+    "name": "STARLINK-3399",
+    "catalog": 51121,
+    "raan": 234.9355,
+    "incl": 53.1669,
+    "mm": 15.088365,
+    "group": "A"
+  },
+  {
+    "node_id": 1,
+    "name": "STARLINK-3975",
+    "catalog": 52620,
+    "raan": 232.0086,
+    "incl": 53.1648,
+    "mm": 15.088193,
+    "group": "A"
+  },
+  {
+    "node_id": 2,
+    "name": "STARLINK-4718",
+    "catalog": 53773,
+    "raan": 231.9444,
+    "incl": 53.1661,
+    "mm": 15.088255,
+    "group": "A"
+  },
+  {
+    "node_id": 3,
+    "name": "STARLINK-3400",
+    "catalog": 51128,
+    "raan": 244.938,
+    "incl": 53.1628,
+    "mm": 15.088336,
+    "group": "B"
+  },
+  {
+    "node_id": 4,
+    "name": "STARLINK-4719",
+    "catalog": 53774,
+    "raan": 231.9232,
+    "incl": 53.1657,
+    "mm": 15.088316,
+    "group": "B"
+  },
+  {
+    "node_id": 5,
+    "name": "STARLINK-4767",
+    "catalog": 53850,
+    "raan": 239.5582,
+    "incl": 53.165,
+    "mm": 15.088276,
+    "group": "B"
+  }
+]

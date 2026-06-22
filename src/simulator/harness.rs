@@ -1,4 +1,5 @@
     use std::collections::HashMap;
+    use bincode;
 
     use rand::{Rng, SeedableRng, rngs::StdRng};
 
@@ -167,7 +168,9 @@
                     node_a: window.node_a,
                     node_b: window.node_b,
                     events_transferred,
-                    bytes_transferred: 0,
+                    bytes_transferred:events_a_to_b.iter().chain(events_b_to_a.iter())
+                        .map(|e| bincode::serialized_size(e).unwrap_or(0))
+                        .sum::<u64>() as usize,
                     sync_complete: true,
                     window_utilisation: 1.0,
                 };
@@ -197,7 +200,20 @@
                 self.nodes.get_mut(&window.node_a).unwrap().rebuild_merkle_tree();
                 self.nodes.get_mut(&window.node_b).unwrap().rebuild_merkle_tree();
                 
-                self.negotiate_missing_events(window.node_a, window.node_b)
+                // Check if latency allows enough RTTs for negotiation
+                let max_rtts_available = if self.config.propagation_latency_ms > 0 {
+                    window.duration_ms / (2 * self.config.propagation_latency_ms)
+                } else {
+                    u64::MAX  // No latency constraint
+                };
+                
+                // OFF mode needs at least 3 RTTs (root exchange, leaf hashes, transfer)
+                if max_rtts_available >= 3 {
+                    self.negotiate_missing_events(window.node_a, window.node_b)
+                } else {
+                    // Not enough time in window, skip negotiation
+                    (vec![], vec![])
+                }
             };
             
             // Receive events
@@ -239,7 +255,9 @@
                 node_a: window.node_a,
                 node_b: window.node_b,
                 events_transferred,
-                bytes_transferred: 0,
+                bytes_transferred: events_a_to_b.iter().chain(events_b_to_a.iter())
+                    .map(|e| bincode::serialized_size(e).unwrap_or(0))
+                    .sum::<u64>() as usize,
                 sync_complete: true,
                 window_utilisation: 1.0,
             };

@@ -1,0 +1,118 @@
+{
+  "config": {
+    "mode": "Normal",
+    "node_count": 6,
+    "partition": null,
+    "goal": {
+      "E1": {
+        "proposer": 0,
+        "target": 1,
+        "action": "Add"
+      }
+    },
+    "use_precomputation": false,
+    "propagation_latency_ms": 0
+  },
+  "windows": [
+    {
+      "window_id": 0,
+      "node_a": 0,
+      "node_b": 1,
+      "events_transferred": 2,
+      "bytes_transferred": 0,
+      "sync_complete": true,
+      "window_utilisation": 1.0
+    },
+    {
+      "window_id": 1,
+      "node_a": 0,
+      "node_b": 2,
+      "events_transferred": 2,
+      "bytes_transferred": 0,
+      "sync_complete": true,
+      "window_utilisation": 1.0
+    },
+    {
+      "window_id": 2,
+      "node_a": 3,
+      "node_b": 5,
+      "events_transferred": 0,
+      "bytes_transferred": 0,
+      "sync_complete": true,
+      "window_utilisation": 1.0
+    },
+    {
+      "window_id": 3,
+      "node_a": 4,
+      "node_b": 5,
+      "events_transferred": 0,
+      "bytes_transferred": 0,
+      "sync_complete": true,
+      "window_utilisation": 1.0
+    },
+    {
+      "window_id": 4,
+      "node_a": 2,
+      "node_b": 3,
+      "events_transferred": 3,
+      "bytes_transferred": 0,
+      "sync_complete": true,
+      "window_utilisation": 1.0
+    },
+    {
+      "window_id": 5,
+      "node_a": 2,
+      "node_b": 5,
+      "events_transferred": 3,
+      "bytes_transferred": 0,
+      "sync_complete": true,
+      "window_utilisation": 1.0
+    }
+  ],
+  "catch_up_latency_ms": [],
+  "convergence_time_ms": [],
+  "epoch_correctness": [],
+  "proposal_timeline": [
+    {
+      "proposal_hash": [
+        37,
+        240,
+        155,
+        114,
+        196,
+        96,
+        118,
+        89,
+        37,
+        167,
+        198,
+        254,
+        210,
+        120,
+        77,
+        135,
+        251,
+        204,
+        105,
+        113,
+        32,
+        113,
+        175,
+        117,
+        182,
+        109,
+        96,
+        136,
+        185,
+        91,
+        248,
+        208
+      ],
+      "proposer": 0,
+      "target": 1,
+      "created_at_ms": 0,
+      "status": "Pending",
+      "node_committed_at_ms": {}
+    }
+  ]
+}

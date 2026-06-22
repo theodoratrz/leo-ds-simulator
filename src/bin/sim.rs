@@ -8,17 +8,22 @@ fn main() {
     let trace_path = args.get(1).expect("Usage: sim <trace_path> [experiment] [output_path] [drop_prob] [seed] [mode]");
     let experiment = args.get(2).map(|s| s.as_str()).unwrap_or("e1");
     let output_path = args.get(3).map(|s| s.as_str()).unwrap_or("metrics.json");
-    let drop_probability = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0.5);
+    let param = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0.5);
     let seed = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(42u64);
     let mode_arg = args.get(6).map(|s| s.as_str()).unwrap_or("normal");
 
     let (windows, node_count) = ContactWindow::load_contact_trace(trace_path);
 
+    let windows: Vec<ContactWindow> = windows
+        .into_iter()
+        .filter(|w| w.duration_ms <= 10_000_000)
+        .collect();
+
     // Build config based on experiment type
     let mut config = match experiment {
-        "e1" => SimConfig::e1(node_count, drop_probability, seed),
-        "e1_no_precomp" => SimConfig::e1_no_precomp(node_count, drop_probability, seed),
-        "e2" => SimConfig::e2(node_count),
+        "e1" => SimConfig::e1(node_count, param as f64, seed),
+        "e1_no_precomp" => SimConfig::e1_no_precomp(node_count, param as f64, seed),
+        "e2" => SimConfig::e2(node_count, param as u64),
         "e3" => SimConfig::e3(node_count),
         _ => panic!("unknown experiment: {}", experiment),
     };
