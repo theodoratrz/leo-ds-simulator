@@ -7,12 +7,14 @@ MODES=(short normal off)
 
 mkdir -p data/results/e2
 
-for dur in "${DURATIONS[@]}"; do
-    for mode in "${MODES[@]}"; do
-        cargo run --bin sim -- \
-            data/traces/e2_dur${dur}.json \
-            e2 \
-            data/results/e2/e2_dur${dur}_${mode}.json \
-            ${LATENCY} ${SEED} ${mode}
+for n in "${NODES[@]}"; do
+    for topo in "${TOPOLOGIES[@]}"; do
+        for mode in short centralised; do
+            cargo run --bin sim -- \
+                data/traces/e3_${topo}_n${n}.json \
+                e3 \
+                data/results/e3/e3_${topo}_n${n}_${mode}.json \
+                0.0 ${SEED} ${mode}
+        done
     done
 done

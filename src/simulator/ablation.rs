@@ -85,7 +85,11 @@ impl SimConfig {
             mode: SimMode::Short,
             node_count,
             partition: None,
-            goal: None,
+            goal: Some(ExperimentGoal::E1 {
+                proposer: 0,
+                target: 1,
+                action: MembershipAction::Add,
+            }),
             propagation_latency_ms: 0,
             normal_mode_threshold_ms: 0,
         }
