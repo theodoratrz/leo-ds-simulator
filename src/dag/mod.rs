@@ -131,7 +131,7 @@ impl Dag {
                 .filter_map(|h| self.events.get(h))
                 .cloned()
                 .collect(),
-            None => vec![],
+            None => self.events.values().cloned().collect(),
         }
     }
 
