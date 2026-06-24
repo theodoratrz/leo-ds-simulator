@@ -19,6 +19,10 @@ impl SyncManager {
         }
     }
 
+    pub fn get_last_synced_epoch(&self, peer: NodeId) -> EpochId {
+        self.peer_states.get(&peer).map(|s| s.last_sync_epoch).unwrap_or(0)
+    }
+
     pub fn sync(&mut self, peer: NodeId, dag: &mut Dag) -> Vec<Event>{
         let peer_state = match self.peer_states.get(&peer) {
             Some(state) => state,

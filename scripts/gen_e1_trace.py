@@ -18,9 +18,8 @@ def gen_bridge_trace(missed_windows: int) -> list[dict]:
     # bridge windows
     for i in range(RECOVERY_WINDOWS):
         base = (missed_windows + i) * LEO_PERIOD_MS
-        windows.append({"node_a": 2, "node_b": 3, "start_ms": base, "duration_ms": BRIDGE_DURATION_MS, "bridge": True})
-        windows.append({"node_a": 2, "node_b": 5, "start_ms": base + BRIDGE_STAGGER_MS, "duration_ms": BRIDGE_DURATION_MS, "bridge": True})
-
+        windows.append({"node_a": 2, "node_b": 3, "start_ms": base, "duration_ms": BRIDGE_DURATION_MS, "is_bridge": True})
+        windows.append({"node_a": 2, "node_b": 5, "start_ms": base + BRIDGE_STAGGER_MS, "duration_ms": BRIDGE_DURATION_MS, "is_bridge": True})
     return windows
 
 def gen_centralised_trace(missed_windows: int) -> list[dict]:

@@ -213,7 +213,7 @@
                 }
             }
             let bytes = events_a_to_b.iter().map(|e| bincode::serialized_size(e).unwrap_or(0)).sum::<u64>() as usize;
-            self.record_window_metrics(window, events_a_to_b.len(), bytes, 1.0);
+            self.record_window_metrics(window, events_a_to_b.len(), bytes, 1.0, true);
         }
 
         fn run_contact_short(&mut self, window: &ContactWindow) {
@@ -227,7 +227,7 @@
                 let tip = node_b.sync_manager.get_last_known_head(window.node_a);
                 node_b.events_to_send(tip)
             };
-            self.apply_events_and_update_state(window, events_a_to_b, events_b_to_a, 1.0);
+            self.apply_events_and_update_state(window, events_a_to_b, events_b_to_a, 1.0, true);
         }
 
         fn run_contact_off(&mut self, window: &ContactWindow) {
@@ -243,8 +243,12 @@
             } else {
                 (vec![], vec![])
             };
-            let utilisation = if max_rtts >= 3 { 1.0 } else { 0.0 };
-            self.apply_events_and_update_state(window, events_a_to_b, events_b_to_a, utilisation);
+            let utilisation = if max_rtts >= 3 {
+                (1.0 - (6 * self.config.propagation_latency_ms) as f64 / window.duration_ms as f64).max(0.0)
+            } else {
+                0.0
+            };
+            self.apply_events_and_update_state(window, events_a_to_b, events_b_to_a, utilisation, max_rtts >= 3);
         }
 
         fn run_contact_normal(&mut self, window: &ContactWindow) {
@@ -271,10 +275,10 @@
             } else {
                 1.0
             };
-            self.apply_events_and_update_state(window, events_a_to_b, events_b_to_a, utilisation.max(0.0));
+            self.apply_events_and_update_state(window, events_a_to_b, events_b_to_a, utilisation.max(0.0),max_rtts >= 2);
         }
 
-        fn apply_events_and_update_state(&mut self, window: &ContactWindow, events_a_to_b: Vec<Event>, events_b_to_a: Vec<Event>, utilisation: f64) {
+        fn apply_events_and_update_state(&mut self, window: &ContactWindow, events_a_to_b: Vec<Event>, events_b_to_a: Vec<Event>, utilisation: f64, sync_complete:bool ) {
             self.nodes.get_mut(&window.node_b).unwrap().receive_events(events_a_to_b.clone());
             self.nodes.get_mut(&window.node_a).unwrap().receive_events(events_b_to_a.clone());
             let new_events_a = self.nodes.get_mut(&window.node_a).unwrap().process_events(self.clock);
@@ -299,7 +303,7 @@
             let bytes = events_a_to_b.iter().chain(events_b_to_a.iter())
                 .map(|e| bincode::serialized_size(e).unwrap_or(0))
                 .sum::<u64>() as usize;
-            self.record_window_metrics(window, events_a_to_b.len() + events_b_to_a.len(), bytes, utilisation);
+            self.record_window_metrics(window, events_a_to_b.len() + events_b_to_a.len(), bytes, utilisation,sync_complete);
         }
 
         pub fn check_and_propose_for_goal(&mut self) {
@@ -369,15 +373,16 @@
             (events_a_to_b, events_b_to_a)
         }
 
-        fn record_window_metrics(&mut self, window: &ContactWindow, events_transferred: usize, bytes_transferred: usize, window_utilisation: f64) {
+        fn record_window_metrics(&mut self, window: &ContactWindow, events_transferred: usize, bytes_transferred: usize, window_utilisation: f64, sync_complete: bool) {
             self.metrics.windows.push(WindowMetrics {
                 window_id: self.metrics.windows.len(),
                 node_a: window.node_a,
                 node_b: window.node_b,
                 events_transferred,
                 bytes_transferred,
-                sync_complete: true,
+                sync_complete,
                 window_utilisation,
+                is_bridge: window.is_bridge,
             });
         }
     }

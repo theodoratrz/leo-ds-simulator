@@ -13,6 +13,7 @@ pub struct WindowMetrics {
     pub bytes_transferred: usize,
     pub sync_complete: bool,
     pub window_utilisation: f64,
+    pub is_bridge: bool,
 }
 
 #[derive(Debug, Serialize)]
