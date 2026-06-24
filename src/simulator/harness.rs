@@ -308,20 +308,36 @@
 
         pub fn check_and_propose_for_goal(&mut self) {
             let goal = self.config.goal.clone();
-            
-            if let Some(ExperimentGoal::E1 { proposer, target, action }) = goal {
-                let (contains_target, already_proposed) = {
-                    let proposer_node = self.nodes.get(&proposer).unwrap();
-                    (
-                        proposer_node.membership.contains(&target),
-                        proposer_node.proposed_targets.contains(&target)
-                    )
-                };
-                
-                if !contains_target && !already_proposed {
-                    self.create_proposal(proposer, target, action);
-                    self.nodes.get_mut(&proposer).unwrap().proposed_targets.insert(target);
+            match goal {
+                Some(ExperimentGoal::E1 { proposer, target, action }) => {
+                    // existing E1 logic unchanged
+                    let (contains_target, already_proposed) = {
+                        let proposer_node = self.nodes.get(&proposer).unwrap();
+                        (
+                            proposer_node.membership.contains(&target),
+                            proposer_node.proposed_targets.contains(&target)
+                        )
+                    };
+                    if !contains_target && !already_proposed {
+                        self.create_proposal(proposer, target, action);
+                        self.nodes.get_mut(&proposer).unwrap().proposed_targets.insert(target);
+                    }
                 }
+                Some(ExperimentGoal::E3 { proposer }) => {
+                    let committed_count = self.nodes.get(&proposer).unwrap().current_epoch as usize;
+                    let next_target = (committed_count + 1) as NodeId;
+                    if next_target < self.config.node_count as NodeId {
+                        let already_proposed = self.nodes.get(&proposer)
+                            .unwrap()
+                            .proposed_targets
+                            .contains(&next_target);
+                        if !already_proposed {
+                            self.create_proposal(proposer, next_target, MembershipAction::Add);
+                            self.nodes.get_mut(&proposer).unwrap().proposed_targets.insert(next_target);
+                        }
+                    }
+                }
+                None => {}
             }
         }
 

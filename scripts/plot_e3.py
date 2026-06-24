@@ -17,6 +17,11 @@ def last_commit_s(data):
     times = [max(m["node_committed_at_ms"].values()) for m in tl if m["node_committed_at_ms"]]
     return max(times) / 1000 if times else None
 
+def completion_rate(data, n):
+    tl = data.get("proposal_timeline", [])
+    committed = sum(1 for m in tl if m["status"] == "Committed")
+    return committed / (n - 1) if n > 1 else 1.0
+
 def collect(results_dir):
     data = {topo: {} for topo in TOPOLOGIES}
     for n in NODE_COUNTS:
@@ -29,31 +34,29 @@ def collect(results_dir):
 
 def plot(results_dir, output_path):
     data = collect(results_dir)
-    fig, (ax_conv, ax_bytes) = plt.subplots(1, 2, figsize=(12, 5))
+    fig, (ax_rate, ax_bytes) = plt.subplots(1, 2, figsize=(12, 5))
 
     for topo in TOPOLOGIES:
         color = COLORS[topo]
         marker = MARKERS[topo]
         for mode, linestyle in [("short", "-"), ("centralised", "--")]:
-            ns, convs, byts = [], [], []
+            ns, rates, byts = [], [], []
             for n in NODE_COUNTS:
                 d = data[topo].get((n, mode))
                 if d is None:
                     continue
                 ns.append(n)
-                convs.append(last_commit_s(d))
+                rates.append(completion_rate(d, n))
                 byts.append(sum(w["bytes_transferred"] for w in d["windows"]))
             label = f"{topo.capitalize()} ({'decentralised' if mode == 'short' else 'centralised'})"
-            conv_ns = [n for n, c in zip(ns, convs) if c is not None]
-            conv_vals = [c for c in convs if c is not None]
-            ax_conv.plot(conv_ns, conv_vals, marker=marker, linestyle=linestyle, label=label, color=color)
+            ax_rate.plot(ns, rates, marker=marker, linestyle=linestyle, label=label, color=color)
             ax_bytes.plot(ns, byts, marker=marker, linestyle=linestyle, label=label, color=color)
 
-    ax_conv.set_title("Convergence Time (last commit)")
-    ax_conv.set_xlabel("Node count")
-    ax_conv.set_ylabel("Time (s)")
-    ax_conv.set_ylim(bottom=0)
-    ax_conv.legend(fontsize=8)
+    ax_rate.set_title("Proposal Completion Rate")
+    ax_rate.set_xlabel("Node count")
+    ax_rate.set_ylabel("Fraction of proposals committed")
+    ax_rate.set_ylim(0, 1.1)
+    ax_rate.legend(fontsize=8)
 
     ax_bytes.set_title("Total Bytes Transferred")
     ax_bytes.set_xlabel("Node count")
