@@ -2,13 +2,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{dag::{NodeId}};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct ContactWindow {
     pub node_a: NodeId,
     pub node_b: NodeId,
     pub start_ms: u64,
     pub duration_ms: u64,
-    
+    #[serde(default)]
+    pub is_bridge: bool,
 }
 
 impl ContactWindow {

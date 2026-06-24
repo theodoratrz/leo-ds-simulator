@@ -21,8 +21,16 @@ pub struct ExperimentMetrics {
     pub windows: Vec<WindowMetrics>,
     pub catch_up_latency_ms: Vec<u64>,
     pub convergence_time_ms: Vec<u64>,
-    pub epoch_correctness: Vec<bool>,
+    pub epoch_correctness: Vec<EpochCorrectnessCheck>,
     pub proposal_timeline: Vec<ProposalMetric>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EpochCorrectnessCheck {
+    pub all_same_epoch: bool,
+    pub expected_epoch: u64,
+    pub actual_epochs: HashMap<NodeId, u64>,  // node_id -> epoch
+    pub epoch_matches_expected: bool,
 }
 
 impl ExperimentMetrics{

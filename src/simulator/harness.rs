@@ -1,9 +1,10 @@
     use std::collections::HashMap;
     use bincode;
+    use std::collections::BTreeMap;
 
     use rand::{Rng, SeedableRng, rngs::StdRng};
 
-    use crate::{dag::{Event, EventType, Hash, MembershipAction, NodeId}, node::Node, simulator::{ablation::{ExperimentGoal, SimConfig, SimMode}, contact::ContactWindow, metrics::{ExperimentMetrics, ProposalMetric, ProposalStatus, WindowMetrics}}};
+    use crate::{dag::{Event, EventType, Hash, MembershipAction, NodeId}, node::Node, schedule::ScheduleEntry, simulator::{ablation::{ExperimentGoal, SimConfig, SimMode}, contact::ContactWindow, metrics::{EpochCorrectnessCheck, ExperimentMetrics, ProposalMetric, ProposalStatus, WindowMetrics}}};
 
     pub struct Simulator {
         pub nodes: HashMap<NodeId, Node>,
@@ -36,7 +37,7 @@
         pub fn create_proposal(&mut self, proposer: NodeId, target: NodeId, action: MembershipAction) {
             if let Some(node) = self.nodes.get_mut(&proposer) {
                 let proposal_hash = node.propose_membership(target, action);
-                node.process_events();
+                node.process_events(self.clock);
                 
                 // Track the proposal
                 self.proposal_timeline.insert(proposal_hash, ProposalMetric {
@@ -81,188 +82,224 @@
         }
 
         // Runs the full simulation over all contact windows.
-        pub fn run(&mut self) {
+       pub fn run(&mut self) {
             eprintln!("Starting run...");
             
             if let Some(spec) = &self.config.partition {
                 eprintln!("Filtering windows by partition (drop_prob: {})", spec.drop_probability);
                 let mut rng = StdRng::seed_from_u64(spec.seed);
-                self.windows.retain(|_| rng.r#gen::<f64>() >= spec.drop_probability);
+                self.windows.retain(|w| {
+                    if w.is_bridge {
+                        rng.r#gen::<f64>() >= spec.drop_probability
+                    } else {
+                        true
+                    }
+                });
                 eprintln!("Windows after filter: {}", self.windows.len());
             }
             
-            let windows = self.windows.clone();
-            eprintln!("Starting window loop: {} windows", windows.len());
-            
-            for (i, w) in windows.iter().enumerate() {
-                if i % 5 == 0 {
-                    eprintln!("Processing window {}", i);
+            // Populate each node's contact schedule from the trace
+            for w in &self.windows {
+                if let Some(node) = self.nodes.get_mut(&w.node_a) {
+                    node.scheduler.add_entry(ScheduleEntry::new(w.node_b, w.start_ms, w.duration_ms));
                 }
-                self.clock = w.start_ms;
-                self.check_and_propose_for_goal();
-                self.run_contact(&w);
+                if let Some(node) = self.nodes.get_mut(&w.node_b) {
+                    node.scheduler.add_entry(ScheduleEntry::new(w.node_a, w.start_ms, w.duration_ms));
+                }
             }
-            
-            eprintln!("Loop complete, converting metrics...");
-            self.metrics.proposal_timeline = self.proposal_timeline.values().cloned().collect();
-            eprintln!("Done.");
-        }
 
-        pub fn bootstrap_e1(&mut self) {
-            // Node 0 proposes to add nodes 1-5
-            if let Some(node) = self.nodes.get_mut(&0) {
-                for target in 1..6 {
-                    node.propose_membership(target as u64, MembershipAction::Add);
-                }
-                node.process_events();  // vote on its own proposals
+            // let windows = self.windows.clone();
+            // eprintln!("Starting window loop: {} windows", windows.len());
+            
+            // for (i, w) in windows.iter().enumerate() {
+            //     if i % 5 == 0 {
+            //         eprintln!("Processing window {}", i);
+            //     }
+            //     self.clock = w.start_ms;
+            //     self.check_and_propose_for_goal();
+            //     self.run_contact(&w);
+            // }
+
+            let mut by_time: BTreeMap<u64, Vec<ContactWindow>> = BTreeMap::new();
+            for w in &self.windows {
+                by_time.entry(w.start_ms).or_default().push(w.clone());
             }
+
+            eprintln!("Starting window loop: {} time slots", by_time.len());
+            for (i, (_, mut slot_windows)) in by_time.into_iter().enumerate() {
+                if i % 5 == 0 {
+                    eprintln!("Processing time slot {}", i);
+                }
+                // sort by peer recency — most recently synced peers first
+                // slot_windows.sort_by_key(|w| {
+                //     let epoch_a = self.nodes[&w.node_a].sync_manager.get_last_synced_epoch(w.node_b);
+                //     let epoch_b = self.nodes[&w.node_b].sync_manager.get_last_synced_epoch(w.node_a);
+                //     std::cmp::Reverse(epoch_a.max(epoch_b))
+                // });
+
+                slot_windows.sort_by_key(|w| {
+                    if self.config.mode == SimMode::Centralised {
+                        return std::cmp::Reverse(0u64);
+                    }
+                    let epoch_a = self.nodes[&w.node_a].sync_manager.get_last_synced_epoch(w.node_b);
+                    let epoch_b = self.nodes[&w.node_b].sync_manager.get_last_synced_epoch(w.node_a);
+                    std::cmp::Reverse(epoch_a.max(epoch_b))
+                });
+                for w in slot_windows {
+                    self.clock = w.start_ms;
+                    self.check_and_propose_for_goal();
+                    self.run_contact(&w);
+                }
+            }
+            
+            // Epoch correctness check
+            let actual_epochs: HashMap<NodeId, u64> = self.nodes.iter()
+                .map(|(id, node)| (*id, node.current_epoch))
+                .collect();
+
+            let epoch_values: std::collections::HashSet<u64> = actual_epochs.values().cloned().collect();
+            let all_same = epoch_values.len() == 1;
+            //let expected = self.proposal_timeline.len() as u64; // one epoch advance per committed proposal
+            let expected = self.proposal_timeline.values()
+            .filter(|m| m.status == ProposalStatus::Committed)
+            .count() as u64;
+            let actual = epoch_values.iter().next().cloned().unwrap_or(0);
+
+            self.metrics.epoch_correctness.push(EpochCorrectnessCheck {
+                all_same_epoch: all_same,
+                expected_epoch: expected,
+                actual_epochs,
+                epoch_matches_expected: all_same && actual == expected,
+            });
+            self.metrics.proposal_timeline = self.proposal_timeline.values().cloned().collect();
+            //eprintln!("Done.");
         }
 
         // Simulates a single contact window between two nodes.
         pub fn run_contact(&mut self, window: &ContactWindow) {
-            if self.config.mode == SimMode::Centralised {
-                // Only send new events (from last contact onwards)
-                let events_a_to_b = {
-                    let node_a = self.nodes.get(&window.node_a).unwrap();
-                    let tip = node_a.sync_manager.get_last_known_head(window.node_b);
-                    node_a.events_to_send(tip)  // Only send events node_b is missing
-                };
-                
-                let events_b_to_a = {
-                    let node_b = self.nodes.get(&window.node_b).unwrap();
-                    let tip = node_b.sync_manager.get_last_known_head(window.node_a);
-                    node_b.events_to_send(tip)  // Only send events node_a is missing
-                };
-                
-                self.nodes.get_mut(&window.node_b).unwrap().receive_events(events_a_to_b.clone());
-                self.nodes.get_mut(&window.node_a).unwrap().receive_events(events_b_to_a.clone());
-                
-                let new_events_a = self.nodes.get_mut(&window.node_a).unwrap().process_events();
-                let new_events_b = self.nodes.get_mut(&window.node_b).unwrap().process_events();
-
-                self.update_proposal_metrics_from_events(&new_events_a, window.node_a, self.clock);
-                self.update_proposal_metrics_from_events(&new_events_b, window.node_b, self.clock);
-                
-                self.nodes.get_mut(&window.node_a).unwrap().rebuild_merkle_tree();
-                self.nodes.get_mut(&window.node_b).unwrap().rebuild_merkle_tree();
-                
-                let node_a_tip = self.nodes.get(&window.node_a).unwrap().get_tip();
-                let node_b_tip = self.nodes.get(&window.node_b).unwrap().get_tip();
-                
-                if let Some(node) = self.nodes.get_mut(&window.node_a) {
-                    if let Some(tip) = node_b_tip {
-                        node.sync_manager.update_peer_state(window.node_b, tip, node.current_epoch);
-                    }
-                }
-                
-                if let Some(node) = self.nodes.get_mut(&window.node_b) {
-                    if let Some(tip) = node_a_tip {
-                        node.sync_manager.update_peer_state(window.node_a, tip, node.current_epoch);
-                    }
-                }
-                
-                // Record metrics
-                let events_transferred = events_a_to_b.len() + events_b_to_a.len();
-                let window_metrics = WindowMetrics {
-                    window_id: self.metrics.windows.len(),
-                    node_a: window.node_a,
-                    node_b: window.node_b,
-                    events_transferred,
-                    bytes_transferred:events_a_to_b.iter().chain(events_b_to_a.iter())
-                        .map(|e| bincode::serialized_size(e).unwrap_or(0))
-                        .sum::<u64>() as usize,
-                    sync_complete: true,
-                    window_utilisation: 1.0,
-                };
-                
-                self.metrics.windows.push(window_metrics);
-                return;
+            match self.config.mode {
+                SimMode::Centralised => self.run_contact_centralised(window),
+                SimMode::Short => self.run_contact_short(window),
+                SimMode::Off => self.run_contact_off(window),
+                SimMode::Normal => self.run_contact_normal(window),
             }
-            
-            // Protocol mode (Ablation or Normal with pre-computation flag)
-            let (events_a_to_b, events_b_to_a) = if self.config.use_precomputation {
-                // ON mode: use pre-computed heads from sync manager
-                let events_a_to_b = {
-                    let node_a = self.nodes.get(&window.node_a).unwrap();
-                    let tip = node_a.sync_manager.get_last_known_head(window.node_b);
-                    node_a.events_to_send(tip)
-                };
-                
-                let events_b_to_a = {
-                    let node_b = self.nodes.get(&window.node_b).unwrap();
-                    let tip = node_b.sync_manager.get_last_known_head(window.node_a);
-                    node_b.events_to_send(tip)
-                };
-                
-                (events_a_to_b, events_b_to_a)
-            } else {
-                // OFF mode: rebuild trees and negotiate via Merkle
-                self.nodes.get_mut(&window.node_a).unwrap().rebuild_merkle_tree();
-                self.nodes.get_mut(&window.node_b).unwrap().rebuild_merkle_tree();
-                
-                // Check if latency allows enough RTTs for negotiation
-                let max_rtts_available = if self.config.propagation_latency_ms > 0 {
-                    window.duration_ms / (2 * self.config.propagation_latency_ms)
-                } else {
-                    u64::MAX  // No latency constraint
-                };
-                
-                // OFF mode needs at least 3 RTTs (root exchange, leaf hashes, transfer)
-                if max_rtts_available >= 3 {
-                    self.negotiate_missing_events(window.node_a, window.node_b)
-                } else {
-                    // Not enough time in window, skip negotiation
-                    (vec![], vec![])
-                }
-            };
-            
-            // Receive events
-            self.nodes.get_mut(&window.node_b).unwrap().receive_events(events_a_to_b.clone());
-            self.nodes.get_mut(&window.node_a).unwrap().receive_events(events_b_to_a.clone());
-            
-            // Process events (voting, quorum, commits)
-            let new_events_a = self.nodes.get_mut(&window.node_a).unwrap().process_events();
-            let new_events_b = self.nodes.get_mut(&window.node_b).unwrap().process_events();
+        }
 
+        fn run_contact_centralised(&mut self, window: &ContactWindow) {
+            let events_a_to_b = {
+            let node_a = self.nodes.get(&window.node_a).unwrap();
+            let tip = node_a.sync_manager.get_last_known_head(window.node_b);
+            node_a.events_to_send(tip)
+        };
+        let events_b_to_a = {
+            let node_b = self.nodes.get(&window.node_b).unwrap();
+            let tip = node_b.sync_manager.get_last_known_head(window.node_a);
+            node_b.events_to_send(tip)
+        };
+        // both directions — coordinator needs to pull state too
+        self.nodes.get_mut(&window.node_b).unwrap().receive_events(events_a_to_b.clone());
+        self.nodes.get_mut(&window.node_a).unwrap().receive_events(events_b_to_a.clone());
+            let new_events_b = self.nodes.get_mut(&window.node_b).unwrap().process_events(self.clock);
+            let new_events_a = self.nodes.get_mut(&window.node_a).unwrap().process_events(self.clock);
             self.update_proposal_metrics_from_events(&new_events_a, window.node_a, self.clock);
             self.update_proposal_metrics_from_events(&new_events_b, window.node_b, self.clock);
-            
-            // Rebuild trees after processing (for snapshots and next window)
+            self.scan_all_nodes_for_commits();
             self.nodes.get_mut(&window.node_a).unwrap().rebuild_merkle_tree();
             self.nodes.get_mut(&window.node_b).unwrap().rebuild_merkle_tree();
-            
-            // Capture tips
-            let node_a_tip = self.nodes.get(&window.node_a).unwrap().get_tip();
             let node_b_tip = self.nodes.get(&window.node_b).unwrap().get_tip();
-            
-            // Update per-peer state
             if let Some(node) = self.nodes.get_mut(&window.node_a) {
                 if let Some(tip) = node_b_tip {
                     node.sync_manager.update_peer_state(window.node_b, tip, node.current_epoch);
                 }
             }
-            
+            let bytes = events_a_to_b.iter().map(|e| bincode::serialized_size(e).unwrap_or(0)).sum::<u64>() as usize;
+            self.record_window_metrics(window, events_a_to_b.len(), bytes, 1.0);
+        }
+
+        fn run_contact_short(&mut self, window: &ContactWindow) {
+            let events_a_to_b = {
+                let node_a = self.nodes.get(&window.node_a).unwrap();
+                let tip = node_a.sync_manager.get_last_known_head(window.node_b);
+                node_a.events_to_send(tip)
+            };
+            let events_b_to_a = {
+                let node_b = self.nodes.get(&window.node_b).unwrap();
+                let tip = node_b.sync_manager.get_last_known_head(window.node_a);
+                node_b.events_to_send(tip)
+            };
+            self.apply_events_and_update_state(window, events_a_to_b, events_b_to_a, 1.0);
+        }
+
+        fn run_contact_off(&mut self, window: &ContactWindow) {
+            self.nodes.get_mut(&window.node_a).unwrap().rebuild_merkle_tree();
+            self.nodes.get_mut(&window.node_b).unwrap().rebuild_merkle_tree();
+            let max_rtts = if self.config.propagation_latency_ms > 0 {
+                window.duration_ms / (2 * self.config.propagation_latency_ms)
+            } else {
+                u64::MAX
+            };
+            let (events_a_to_b, events_b_to_a) = if max_rtts >= 3 {
+                self.negotiate_missing_events(window.node_a, window.node_b)
+            } else {
+                (vec![], vec![])
+            };
+            let utilisation = if max_rtts >= 3 { 1.0 } else { 0.0 };
+            self.apply_events_and_update_state(window, events_a_to_b, events_b_to_a, utilisation);
+        }
+
+        fn run_contact_normal(&mut self, window: &ContactWindow) {
+            // 2 RTT: exchange heads to verify pre-computed diff is still accurate,
+            // then targeted transfer
+            let max_rtts = if self.config.propagation_latency_ms > 0 {
+                window.duration_ms / (2 * self.config.propagation_latency_ms)
+            } else {
+                u64::MAX
+            };
+            if max_rtts < 2 {
+                // Window too short even for head exchange — fall back to short mode behaviour
+                self.run_contact_short(window);
+                return;
+            }
+            // RTT 1: exchange heads, correct stale pre-computed diff
+            // RTT 2: exchange leaf hashes, identify missing events precisely
+            self.nodes.get_mut(&window.node_a).unwrap().rebuild_merkle_tree();
+            self.nodes.get_mut(&window.node_b).unwrap().rebuild_merkle_tree();
+            let (events_a_to_b, events_b_to_a) = self.negotiate_missing_events(window.node_a, window.node_b);
+            let rtt_cost = 2 * 2 * self.config.propagation_latency_ms; // 2 RTTs
+            let utilisation = if window.duration_ms > 0 {
+                1.0 - (rtt_cost as f64 / window.duration_ms as f64)
+            } else {
+                1.0
+            };
+            self.apply_events_and_update_state(window, events_a_to_b, events_b_to_a, utilisation.max(0.0));
+        }
+
+        fn apply_events_and_update_state(&mut self, window: &ContactWindow, events_a_to_b: Vec<Event>, events_b_to_a: Vec<Event>, utilisation: f64) {
+            self.nodes.get_mut(&window.node_b).unwrap().receive_events(events_a_to_b.clone());
+            self.nodes.get_mut(&window.node_a).unwrap().receive_events(events_b_to_a.clone());
+            let new_events_a = self.nodes.get_mut(&window.node_a).unwrap().process_events(self.clock);
+            let new_events_b = self.nodes.get_mut(&window.node_b).unwrap().process_events(self.clock);
+            self.update_proposal_metrics_from_events(&new_events_a, window.node_a, self.clock);
+            self.update_proposal_metrics_from_events(&new_events_b, window.node_b, self.clock);
+            self.scan_all_nodes_for_commits();
+            self.nodes.get_mut(&window.node_a).unwrap().rebuild_merkle_tree();
+            self.nodes.get_mut(&window.node_b).unwrap().rebuild_merkle_tree();
+            let node_a_tip = self.nodes.get(&window.node_a).unwrap().get_tip();
+            let node_b_tip = self.nodes.get(&window.node_b).unwrap().get_tip();
+            if let Some(node) = self.nodes.get_mut(&window.node_a) {
+                if let Some(tip) = node_b_tip {
+                    node.sync_manager.update_peer_state(window.node_b, tip, node.current_epoch);
+                }
+            }
             if let Some(node) = self.nodes.get_mut(&window.node_b) {
                 if let Some(tip) = node_a_tip {
                     node.sync_manager.update_peer_state(window.node_a, tip, node.current_epoch);
                 }
             }
-            
-            // Record metrics
-            let events_transferred = events_a_to_b.len() + events_b_to_a.len();
-            let window_metrics = WindowMetrics {
-                window_id: self.metrics.windows.len(),
-                node_a: window.node_a,
-                node_b: window.node_b,
-                events_transferred,
-                bytes_transferred: events_a_to_b.iter().chain(events_b_to_a.iter())
-                    .map(|e| bincode::serialized_size(e).unwrap_or(0))
-                    .sum::<u64>() as usize,
-                sync_complete: true,
-                window_utilisation: 1.0,
-            };
-            
-            self.metrics.windows.push(window_metrics);
+            let bytes = events_a_to_b.iter().chain(events_b_to_a.iter())
+                .map(|e| bincode::serialized_size(e).unwrap_or(0))
+                .sum::<u64>() as usize;
+            self.record_window_metrics(window, events_a_to_b.len() + events_b_to_a.len(), bytes, utilisation);
         }
 
         pub fn check_and_propose_for_goal(&mut self) {
@@ -284,6 +321,15 @@
             }
         }
 
+        fn scan_all_nodes_for_commits(&mut self) {
+            let node_ids: Vec<NodeId> = self.nodes.keys().cloned().collect();
+            for node_id in node_ids {
+                if let Some(ts) = self.nodes[&node_id].committed_at_ms {
+                    let events = self.nodes[&node_id].global_stream.get_events().clone();
+                    self.update_proposal_metrics_from_events(&events, node_id, ts);
+                }
+            }
+        }
 
         fn negotiate_missing_events(&self,node_a_id: NodeId,node_b_id: NodeId,) -> (Vec<Event>, Vec<Event>) {
             let node_a = self.nodes.get(&node_a_id).unwrap();
@@ -321,5 +367,17 @@
                 .collect();
             
             (events_a_to_b, events_b_to_a)
+        }
+
+        fn record_window_metrics(&mut self, window: &ContactWindow, events_transferred: usize, bytes_transferred: usize, window_utilisation: f64) {
+            self.metrics.windows.push(WindowMetrics {
+                window_id: self.metrics.windows.len(),
+                node_a: window.node_a,
+                node_b: window.node_b,
+                events_transferred,
+                bytes_transferred,
+                sync_complete: true,
+                window_utilisation,
+            });
         }
     }

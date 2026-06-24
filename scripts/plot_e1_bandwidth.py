@@ -13,10 +13,10 @@ def extract_bandwidth(path):
     return sum(w["bytes_transferred"] for w in data["windows"])
 
 def plot_bandwidth(output_path):
-    results = {mode: [] for mode in ["on", "off", "centralised"]}
+    results = {mode: [] for mode in ["off", "centralised"]}
 
     for missed in MISSED_WINDOWS:
-        for mode in ["on", "off", "centralised"]:
+        for mode in ["off", "centralised"]:
             if mode == "centralised":
                 path = f"data/results/e1_missed{missed}_centralised.json"
             else:
@@ -24,10 +24,10 @@ def plot_bandwidth(output_path):
             results[mode].append(extract_bandwidth(path))
 
     plt.figure(figsize=(10, 6))
-    labels = { "on": "Decentralised (pre-computation, blind push)", "off": "Decentralised (in-window negotiation)", "centralised": "Centralised DS" }
-    markers = {"on": "o", "off": "s", "centralised": "^"}
+    labels = { "off": "Decentralised (in-window negotiation)", "centralised": "Centralised DS" }
+    markers = {"off": "s", "centralised": "^"}
 
-    for mode in ["on", "off", "centralised"]:
+    for mode in ["off", "centralised"]:
         plt.plot(MISSED_WINDOWS, results[mode], marker=markers[mode], label=labels[mode], linewidth=2)
 
     plt.xlabel("Missed LEO windows", fontsize=12)

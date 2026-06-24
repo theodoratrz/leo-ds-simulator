@@ -2,7 +2,7 @@ use std::{collections::HashSet};
 
 use crate::{merkle::MerkleTree, dag::{Dag, EpochId, Event, EventType::{self, Commit, MembershipProposal, Reject, Vote}, Hash, MembershipAction, NodeId}, mls_interface::{MlsInterface, MlsMock}, quorum::Quorum, schedule::Schedule, snapshot::Snapshot, stream::{GlobalStream, LocalStream}, sync::SyncManager};
 
-const MAX_SNAPSHOTS: usize = 3;
+const MAX_SNAPSHOTS: usize = 1000;
 pub struct Node {
     pub node_id: NodeId,
     pub current_epoch: EpochId,
@@ -19,6 +19,7 @@ pub struct Node {
     pub merkle_tree: Option<MerkleTree>,
     pub committed_proposals: HashSet<Hash>, 
     pub last_processed_idx: usize,
+    pub committed_at_ms: Option<u64>,
 }
 
 impl Node {
@@ -39,6 +40,7 @@ impl Node {
             merkle_tree: None,
             committed_proposals: HashSet::new(),
             last_processed_idx: 0,
+            committed_at_ms: None,
         }
     }
 
@@ -84,7 +86,7 @@ impl Node {
         self.quorum.record_rejected_vote(self.node_id, proposal_id);
     }
 
-    pub fn try_commit(&mut self, proposal_id: Hash, action: MembershipAction, target: NodeId) {
+    pub fn try_commit(&mut self, proposal_id: Hash, action: MembershipAction, target: NodeId, clock: u64) { 
         if self.quorum.has_quorum(&proposal_id) && !self.committed_proposals.contains(&proposal_id) {
             let commit_event = Event {
                 event_type: Commit { proposals: vec![proposal_id], new_epoch_id: self.current_epoch + 1 },
@@ -101,6 +103,9 @@ impl Node {
                 MembershipAction::Remove => { self.membership.remove(&target); },
             };
             self.committed_proposals.insert(proposal_id);
+            if self.committed_at_ms.is_none() {
+                self.committed_at_ms = Some(clock);
+            }
             self.capture_snapshot();
         }
     }
@@ -139,7 +144,7 @@ impl Node {
         }
     }
 
-    pub fn process_events(&mut self) -> Vec<Event> {
+    pub fn process_events(&mut self, clock: u64) -> Vec<Event> {
         let events = self.global_stream.get_events().clone();
         let new_events: Vec<Event> = events[self.last_processed_idx..].to_vec();
         self.last_processed_idx = events.len();
@@ -167,8 +172,26 @@ impl Node {
                     self.quorum.record_rejected_vote(event.author, *proposal_id);
                 }
                 EventType::Commit { proposals, new_epoch_id } => {
-                    self.current_epoch = *new_epoch_id;
-                    self.proposed_targets.clear();
+                    for proposal_hash in proposals {
+                        if !self.committed_proposals.contains(proposal_hash) {
+                            self.committed_proposals.insert(*proposal_hash);
+                            self.current_epoch = *new_epoch_id;
+                            if self.committed_at_ms.is_none() {
+                                self.committed_at_ms = Some(clock);
+                            }
+                            if let Some(proposal_event) = self.global_stream.get_events()
+                                .iter()
+                                .find(|e| e.hash() == *proposal_hash)
+                            {
+                                if let EventType::MembershipProposal { target, action } = &proposal_event.event_type {
+                                    match action {
+                                        MembershipAction::Add => { self.membership.insert(*target); }
+                                        MembershipAction::Remove => { self.membership.remove(target); }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -181,7 +204,7 @@ impl Node {
                 // Find the proposal event to extract target and action
                 if let Some(proposal_event) = events.iter().find(|e| e.hash() == proposal_hash) {
                     if let EventType::MembershipProposal { target, action } = &proposal_event.event_type {
-                        self.try_commit(proposal_hash, action.clone(), *target);
+                        self.try_commit(proposal_hash, action.clone(), *target, clock);
                     }
                 }
             }
@@ -215,7 +238,7 @@ fn test_propose_membership() {
     node1.vote(proposal_id);
     node1.quorum.record_vote(node2.node_id, proposal_id);
     node1.quorum.record_vote(node3.node_id, proposal_id);
-    node1.try_commit(proposal_id, MembershipAction::Add, 4);
+    node1.try_commit(proposal_id, MembershipAction::Add, 4,0);
     assert_eq!(node1.current_epoch, 1);
     assert_eq!(node2.current_epoch, 0); // node2 and node3 haven't processed the commit yet
     assert_eq!(node3.current_epoch, 0);

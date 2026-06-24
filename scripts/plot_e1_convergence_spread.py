@@ -21,10 +21,10 @@ def extract_metrics(path):
     return 0, 0, 0, 0
 
 def plot_e1(output_path):
-    results = {mode: {"first_commit": [], "spread": [], "coverage": [], "last_commit": []} for mode in ["on", "off", "centralised"]}
+    results = {mode: {"first_commit": [], "spread": [], "coverage": [], "last_commit": []} for mode in ["off", "centralised"]}
 
     for missed in MISSED_WINDOWS:
-        for mode in ["on", "off", "centralised"]:
+        for mode in ["off", "centralised"]:
             if mode == "centralised":
                 path = f"data/results/e1_missed{missed}_centralised.json"
             else:
@@ -36,10 +36,10 @@ def plot_e1(output_path):
             results[mode]["coverage"].append(coverage)
     fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(10, 14))
 
-    labels = { "on": "Decentralised (pre-computation, blind push)", "off": "Decentralised (in-window negotiation)", "centralised": "Centralised DS" }
-    markers = {"on": "o", "off": "s", "centralised": "^"}
+    labels = { "off": "Decentralised (in-window negotiation)", "centralised": "Centralised DS" }
+    markers = {"off": "s", "centralised": "^"}
 
-    for mode in ["on", "off", "centralised"]:
+    for mode in ["off", "centralised"]:
         ax1.plot(MISSED_WINDOWS, results[mode]["first_commit"], marker=markers[mode], label=labels[mode], linewidth=2)
     ax1.set_xlabel("Missed LEO windows", fontsize=12)
     ax1.set_ylabel("Time to first commit (seconds)", fontsize=12)
@@ -48,7 +48,7 @@ def plot_e1(output_path):
     ax1.legend(fontsize=11)
     ax1.grid(True, alpha=0.3)
 
-    for mode in ["on", "off", "centralised"]:
+    for mode in ["off", "centralised"]:
         ax2.plot(MISSED_WINDOWS, results[mode]["last_commit"], marker=markers[mode], label=labels[mode], linewidth=2)
     ax2.set_xlabel("Missed LEO windows", fontsize=12)
     ax2.set_ylabel("Time to last commit (seconds)", fontsize=12)
@@ -57,7 +57,7 @@ def plot_e1(output_path):
     ax2.legend(fontsize=11)
     ax2.grid(True, alpha=0.3)
 
-    for mode in ["on", "off", "centralised"]:
+    for mode in ["off", "centralised"]:
         ax3.plot(MISSED_WINDOWS, results[mode]["coverage"], marker=markers[mode], label=labels[mode], linewidth=2)
     ax3.set_xlabel("Missed LEO windows", fontsize=12)
     ax3.set_ylabel("Fraction of nodes committed", fontsize=12)
