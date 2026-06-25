@@ -6,11 +6,17 @@ pub struct Snapshot {
     pub membership: HashSet<NodeId>,
     pub epoch: EpochId,
     pub dag_tips: Vec<Hash>,
-    pub pending_proposals: Vec<Hash>,
+    pub pending_proposals: Vec<PendingProposal>,
+}
+
+pub struct PendingProposal {
+    pub proposal_hash: Hash,
+    pub votes: HashSet<NodeId>,
+    pub rejects: HashSet<NodeId>,
 }
 
 impl Snapshot {
-    pub fn new(membership: HashSet<NodeId>, epoch: EpochId, dag_tips: Vec<Hash>, pending_proposals: Vec<Hash>) -> Self {
+    pub fn new(membership: HashSet<NodeId>, epoch: EpochId, dag_tips: Vec<Hash>, pending_proposals: Vec<PendingProposal>) -> Self {
         Self {
             membership,
             epoch,

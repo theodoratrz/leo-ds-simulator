@@ -1,6 +1,6 @@
 use std::{collections::HashSet};
 
-use crate::{merkle::MerkleTree, dag::{Dag, EpochId, Event, EventType::{self, Commit, MembershipProposal, Reject, Vote}, Hash, MembershipAction, NodeId}, mls_interface::{MlsInterface, MlsMock}, quorum::Quorum, schedule::Schedule, snapshot::Snapshot, stream::{GlobalStream, LocalStream}, sync::SyncManager};
+use crate::{dag::{Dag, EpochId, Event, EventType::{self, Commit, MembershipProposal, Reject, Vote}, Hash, MembershipAction, NodeId}, merkle::MerkleTree, mls_interface::{MlsInterface, MlsMock}, quorum::Quorum, schedule::Schedule, snapshot::{PendingProposal, Snapshot}, stream::{GlobalStream, LocalStream}, sync::SyncManager};
 
 const MAX_SNAPSHOTS: usize = 1000;
 pub struct Node {
@@ -20,6 +20,7 @@ pub struct Node {
     pub committed_proposals: HashSet<Hash>, 
     pub last_processed_idx: usize,
     pub committed_at_ms: Option<u64>,
+    voted_this_epoch: bool
 }
 
 impl Node {
@@ -41,6 +42,7 @@ impl Node {
             committed_proposals: HashSet::new(),
             last_processed_idx: 0,
             committed_at_ms: None,
+            voted_this_epoch: false,
         }
     }
 
@@ -72,6 +74,7 @@ impl Node {
         self.global_stream.push(vote_event.clone());
         self.dag.insert_event(vote_event);
         self.quorum.record_vote(self.node_id, proposal_id);
+        self.voted_this_epoch = true;
     }
 
     pub fn reject(&mut self, proposal_id: Hash) {
@@ -84,6 +87,7 @@ impl Node {
         self.global_stream.push(reject_event.clone());
         self.dag.insert_event(reject_event);
         self.quorum.record_rejected_vote(self.node_id, proposal_id);
+        self.voted_this_epoch = true; 
     }
 
     pub fn try_commit(&mut self, proposal_id: Hash, action: MembershipAction, target: NodeId, clock: u64) { 
@@ -107,15 +111,29 @@ impl Node {
                 self.committed_at_ms = Some(clock);
             }
             self.capture_snapshot();
+            self.voted_this_epoch = false;
         }
     }
 
     pub fn capture_snapshot(&mut self) {
-        let snapshot = Snapshot{
+        let pending_proposals = self.quorum.votes_received
+            .iter()
+            .filter(|(hash, _)| !self.committed_proposals.contains(*hash))
+            .map(|(hash, votes)| PendingProposal {
+                proposal_hash: *hash,
+                votes: votes.clone(),
+                rejects: self.quorum.votes_rejected
+                    .get(hash)
+                    .cloned()
+                    .unwrap_or_default(),
+            })
+            .collect();
+
+        let snapshot = Snapshot {
             epoch: self.current_epoch,
             membership: self.membership.clone(),
             dag_tips: self.dag.get_tip_hashes(),
-            pending_proposals: vec![],
+            pending_proposals,
         };
         self.snapshots.push(snapshot);
         self.prune_dag();
@@ -155,12 +173,7 @@ impl Node {
                 EventType::MembershipProposal { target, action } => {
                     if event.epoch == self.current_epoch {
                         let proposal_hash = event.hash();
-                        let already_voted = self.quorum.votes_received
-                            .get(&proposal_hash)
-                            .map(|voters| voters.contains(&self.node_id))
-                            .unwrap_or(false);
-                        
-                        if !already_voted {
+                        if !self.voted_this_epoch {
                             self.vote(proposal_hash);
                         }
                     }
@@ -170,6 +183,9 @@ impl Node {
                 }
                 EventType::Reject { proposal_id } => {
                     self.quorum.record_rejected_vote(event.author, *proposal_id);
+                    if self.quorum.has_rejected(proposal_id) {
+                        self.voted_this_epoch = false;
+                    }
                 }
                 EventType::Commit { proposals, new_epoch_id } => {
                     for proposal_hash in proposals {
@@ -192,6 +208,7 @@ impl Node {
                             }
                         }
                     }
+                    self.voted_this_epoch = false;
                 }
                 _ => {}
             }
