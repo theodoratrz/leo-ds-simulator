@@ -1,2 +1,4 @@
 /target
 /.venv
+/target 2
+*.json
