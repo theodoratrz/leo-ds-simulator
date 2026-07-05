@@ -1,43 +1,43 @@
 import json
+import os
+import sys
 import matplotlib.pyplot as plt
-import re
-import glob
 
-def load_results(path):
+DURATIONS = [5000, 10000, 30000, 60000, 90000, 120000, 300000]
+MODES = ["short", "normal", "off"]
+LABELS = {"short": "Short (0 RTT)", "normal": "Normal (2 RTT)", "off": "Off (3 RTT, no pre-comp)"}
+COLORS = {"short": "tab:blue", "normal": "tab:orange", "off": "tab:red"}
+
+
+def mean_utilisation(path):
     with open(path) as f:
-        return json.load(f)
+        ws = json.load(f)["windows"]
+    return sum(w["window_utilisation"] for w in ws) / len(ws) if ws else 0.0
 
-def extract_window_utilization(path):
-    data = load_results(path)
-    windows = data["windows"]
-    if not windows:
-        return 0
-    active = sum(1 for w in windows if w["events_transferred"] > 0)
-    return (active / len(windows)) * 100
 
-def plot_window_utilization(on_files, off_files, output_path):
-    on_data = [(int(re.search(r'_on_(\d+)', f).group(1)), extract_window_utilization(f)) for f in on_files]
-    off_data = [(int(re.search(r'_off_(\d+)', f).group(1)), extract_window_utilization(f)) for f in off_files]
-    
-    on_data.sort()
-    off_data.sort()
-    
+def main():
+    results_dir = sys.argv[1] if len(sys.argv) > 1 else "data/results/e2"
+    output = sys.argv[2] if len(sys.argv) > 2 else "figures/e2_window_utilization.png"
+    os.makedirs(os.path.dirname(output), exist_ok=True)
+
     plt.figure(figsize=(10, 6))
-    plt.plot([x[0] for x in on_data], [x[1] for x in on_data], marker='o', label='Protocol (pre-computation ON)', linewidth=2)
-    plt.plot([x[0] for x in off_data], [x[1] for x in off_data], marker='s', label='Protocol (no pre-computation)', linewidth=2)
-    
-    plt.xlabel('Propagation latency (ms)', fontsize=12)
-    plt.ylabel('Window utilisation (%)', fontsize=12)
-    plt.title('E2 - Window Utilisation Under Latency', fontsize=14)
-    plt.legend(fontsize=11)
-    plt.grid(True, alpha=0.3)
+    for mode in MODES:
+        durs, utils = [], []
+        for dur in DURATIONS:
+            path = os.path.join(results_dir, f"e2_dur{dur}_{mode}.json")
+            if os.path.exists(path):
+                durs.append(dur / 1000)
+                utils.append(mean_utilisation(path) * 100)
+        plt.plot(durs, utils, marker="o", linewidth=2, label=LABELS[mode], color=COLORS[mode])
+
+    plt.xlabel("Window duration (s)")
+    plt.ylabel("Window utilisation (%)")
+    plt.title("E2 - window utilisation vs delivery mode")
+    plt.legend()
     plt.tight_layout()
-    plt.savefig(output_path, dpi=150)
-    plt.close()
-    print(f"Saved plot to {output_path}")
+    plt.savefig(output, dpi=150)
+    print(f"wrote {output}")
+
 
 if __name__ == "__main__":
-    on_files = sorted(glob.glob("data/results/e2_on_*.json"))
-    off_files = sorted(glob.glob("data/results/e2_off_*.json"))
-    
-    plot_window_utilization(on_files, off_files, "figures/e2_window_utilization.png")
+    main()

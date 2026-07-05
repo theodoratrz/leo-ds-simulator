@@ -86,6 +86,6 @@ def plot(results_dir, output_path):
 
 if __name__ == "__main__":
     results_dir = sys.argv[1] if len(sys.argv) > 1 else "data/results/e2"
-    output_path = sys.argv[2] if len(sys.argv) > 2 else "data/figures/e2.png"
+    output_path = sys.argv[2] if len(sys.argv) > 2 else "figures/e2.png"
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     plot(results_dir, output_path)
