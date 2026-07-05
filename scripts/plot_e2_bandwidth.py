@@ -2,10 +2,11 @@ import json
 import os
 import sys
 import matplotlib.pyplot as plt
+from plot_common import plot_series
 
 DURATIONS = [5000, 10000, 30000, 60000, 90000, 120000, 300000]
 MODES = ["short", "normal", "off"]
-LABELS = {"short": "Short (0 RTT)", "normal": "Normal (2 RTT)", "off": "Off (3 RTT, no pre-comp)"}
+LABELS = {"short": "Short (0 RTT)", "normal": "Normal (1 RTT)", "off": "Off (2 RTT, no pre-comp)"}
 COLORS = {"short": "tab:blue", "normal": "tab:orange", "off": "tab:red"}
 
 
@@ -20,22 +21,20 @@ def main():
     output = sys.argv[2] if len(sys.argv) > 2 else "figures/e2_bandwidth.png"
     os.makedirs(os.path.dirname(output), exist_ok=True)
 
-    plt.figure(figsize=(10, 6))
+    durs = [d / 1000 for d in DURATIONS]
+    series = []
     for mode in MODES:
-        durs, byts = [], []
-        for dur in DURATIONS:
-            path = os.path.join(results_dir, f"e2_dur{dur}_{mode}.json")
-            if os.path.exists(path):
-                durs.append(dur / 1000)
-                byts.append(total_bytes(path))
-        plt.plot(durs, byts, marker="o", linewidth=2, label=LABELS[mode], color=COLORS[mode])
+        ys = [total_bytes(os.path.join(results_dir, f"e2_dur{d}_{mode}.json")) for d in DURATIONS]
+        series.append({"label": LABELS[mode], "y": ys, "color": COLORS[mode]})
 
-    plt.xlabel("Window duration (s)")
-    plt.ylabel("Total bytes transferred")
-    plt.title("E2 - bandwidth vs delivery mode")
-    plt.legend()
-    plt.tight_layout()
-    plt.savefig(output, dpi=150)
+    fig, ax = plt.subplots(figsize=(10, 6))
+    plot_series(ax, durs, series)
+    ax.set_xlabel("Window duration (s)")
+    ax.set_ylabel("Total bytes transferred")
+    ax.set_title("E2 - bandwidth vs delivery mode")
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(output, dpi=150)
     print(f"wrote {output}")
 
 

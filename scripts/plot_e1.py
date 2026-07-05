@@ -3,6 +3,7 @@ import glob
 import os
 
 import matplotlib.pyplot as plt
+from plot_common import plot_series
 
 MISSED_WINDOWS = [1, 2, 4, 8, 16]
 TOTAL_NODES = 6
@@ -16,6 +17,7 @@ LABELS = {
 MARKERS = {"short": "s", "centralised": "^", "normal": "o", "off": "x"}
 COLORS = {"short": "tab:blue", "centralised": "tab:orange",
           "normal": "tab:green", "off": "tab:red"}
+SHORT = {"short": "Orbit", "centralised": "Central", "normal": "Normal", "off": "Off"}
 
 
 def load(path):
@@ -70,14 +72,12 @@ def plot_missed_windows(output_path):
     fig, axes = plt.subplots(2, 2, figsize=(12, 9))
     (ax_first, ax_last), (ax_cov, ax_bw) = axes
 
-    for mode in MODES:
-        if not results[mode]["last_commit"]:
-            continue
-        kw = dict(marker=MARKERS[mode], label=LABELS[mode], lw=2, color=COLORS[mode])
-        ax_first.plot(MISSED_WINDOWS, results[mode]["first_commit"], **kw)
-        ax_last.plot(MISSED_WINDOWS, results[mode]["last_commit"], **kw)
-        ax_cov.plot(MISSED_WINDOWS, results[mode]["coverage"], **kw)
-        ax_bw.plot(MISSED_WINDOWS, results[mode]["bandwidth"], **kw)
+    for ax, key in [(ax_first, "first_commit"), (ax_last, "last_commit"),
+                    (ax_cov, "coverage"), (ax_bw, "bandwidth")]:
+        series = [{"label": LABELS[m], "y": results[m][key],
+                   "color": COLORS[m], "marker": MARKERS[m], "short": SHORT[m]}
+                  for m in MODES if results[m]["last_commit"]]
+        plot_series(ax, MISSED_WINDOWS, series)
 
     for ax, title, ylabel in [
         (ax_first, "Time to First Commit", "Time (s)"),
@@ -134,11 +134,10 @@ def plot_latency_sweep(output_path):
     lat_s = [l / 1000 for l in lats]
     fig, (ax_acc, ax_spill, ax_cov) = plt.subplots(1, 3, figsize=(16, 5))
 
-    for mode in modes:
-        kw = dict(marker=MARKERS[mode], label=LABELS[mode], lw=2, color=COLORS[mode])
-        ax_acc.plot(lat_s, data[mode]["acc"], **kw)
-        ax_spill.plot(lat_s, data[mode]["spilled"], **kw)
-        ax_cov.plot(lat_s, data[mode]["coverage"], **kw)
+    for ax, key in [(ax_acc, "acc"), (ax_spill, "spilled"), (ax_cov, "coverage")]:
+        series = [{"label": LABELS[m], "y": data[m][key],
+                   "color": COLORS[m], "marker": MARKERS[m], "short": SHORT[m]} for m in modes]
+        plot_series(ax, lat_s, series)
 
     ax_acc.set_title("Accumulated Protocol Latency\n(hop cost x distance to quorum)")
     ax_acc.set_ylabel("Accumulated latency (s)")
