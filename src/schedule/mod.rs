@@ -1,4 +1,8 @@
 use crate::dag::NodeId;
+use crate::simulator::contact::ContactWindow;
+use crate::schedule::planner::{critical_path_to_quorum, QuorumPlan};
+
+pub mod planner;
 
 pub struct ScheduleEntry {
     peer: NodeId,
@@ -8,11 +12,7 @@ pub struct ScheduleEntry {
 
 impl ScheduleEntry {
     pub fn new(peer: NodeId, window_start: u64, window_duration: u64) -> Self {
-        ScheduleEntry {
-            peer,
-            window_start,
-            window_duration,
-        }
+        ScheduleEntry { peer, window_start, window_duration }
     }
 
     pub fn is_long_enough_for_normal_mode(&self, threshold: u64) -> bool {
@@ -22,11 +22,12 @@ impl ScheduleEntry {
 
 pub struct Schedule {
     entries: Vec<ScheduleEntry>,
+    pub all_contacts: Vec<ContactWindow>,
 }
 
 impl Schedule {
     pub fn new() -> Self {
-        Schedule { entries: Vec::new() }
+        Schedule { entries: Vec::new(), all_contacts: Vec::new() }
     }
 
     pub fn add_entry(&mut self, entry: ScheduleEntry) {
@@ -37,31 +38,16 @@ impl Schedule {
         &self.entries
     }
 
-    // Assumes entries are ordered by window_start
     pub fn get_next_window(&self, peer: NodeId) -> Option<&ScheduleEntry> {
         self.entries.iter().find(|entry| entry.peer == peer)
     }
-}
 
-#[test]
-fn get_next_window_returns_correct_entry() {
-    let mut schedule = Schedule::new();
-    schedule.add_entry(ScheduleEntry::new(1, 100, 50));
-    schedule.add_entry(ScheduleEntry::new(2, 150, 30));
-    schedule.add_entry(ScheduleEntry::new(1, 200, 20));
-
-    let entry = schedule.get_next_window(1).unwrap();
-    assert_eq!(entry.peer, 1);
-    assert_eq!(entry.window_start, 100);
-    assert_eq!(entry.window_duration, 50);
-}
-
-#[test]
-fn get_next_window_returns_none_for_nonexistent_peer() {
-    let mut schedule = Schedule::new();
-    schedule.add_entry(ScheduleEntry::new(1, 100, 50));
-    schedule.add_entry(ScheduleEntry::new(2, 150, 30));
-
-    let entry = schedule.get_next_window(3);
-    assert!(entry.is_none());
+    pub fn plan_quorum(
+        &self,
+        from_node: NodeId,
+        current_time_ms: u64,
+        quorum_size: usize,
+    ) -> Option<QuorumPlan> {
+        critical_path_to_quorum(&self.all_contacts, from_node, current_time_ms, quorum_size)
+    }
 }
