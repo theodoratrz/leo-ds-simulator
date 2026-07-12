@@ -74,7 +74,11 @@ impl Dag {
     }
 
     pub fn get_tip_hashes(&self) -> Vec<Hash> {
-        self.current_tips.iter().copied().collect()
+        // sorted so event parent sets (and thus event hashes) are deterministic
+        // regardless of HashSet iteration order
+        let mut hashes: Vec<Hash> = self.current_tips.iter().copied().collect();
+        hashes.sort_unstable();
+        hashes
     }
 
     pub fn insert_event(&mut self, event: Event) -> Hash {
@@ -131,7 +135,13 @@ impl Dag {
                 .filter_map(|h| self.events.get(h))
                 .cloned()
                 .collect(),
-            None => self.events.values().cloned().collect(),
+            // head unknown to us: send everything, in topological (deterministic)
+            // order rather than raw HashMap order
+            None => self.topo_sort()
+                .iter()
+                .filter_map(|h| self.events.get(h))
+                .cloned()
+                .collect(),
         }
     }
 
