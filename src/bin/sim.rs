@@ -18,20 +18,36 @@ fn main() {
         "e1" => SimConfig::e1(node_count, param, seed),
         "e2" => SimConfig::e2(node_count, param as u64, 30000), // 30s threshold default
         "e3" => SimConfig::e3(node_count),
+        "concurrent" => SimConfig::concurrent(node_count),
+        "e4" => match mode_arg {
+            "aware" => SimConfig::e4_aware(node_count),
+            "naive" => SimConfig::e4_naive(node_count),
+            _ => panic!("e4 mode must be 'naive' or 'aware', got: {}", mode_arg),
+        },
         _ => panic!("unknown experiment: {}", experiment),
     };
 
-    config.mode = match mode_arg {
-        "short" => SimMode::Short,
-        "normal" => SimMode::Normal,
-        "off" => SimMode::Off,
-        "centralised" => SimMode::Centralised,
-        _ => panic!("unknown mode: {}", mode_arg),
-    };
+    // e4 fixes its own mode/selection above; other experiments take mode_arg here
+    if experiment != "e4" {
+        config.mode = match mode_arg {
+            "short" => SimMode::Short,
+            "normal" => SimMode::Normal,
+            "off" => SimMode::Off,
+            "centralised" => SimMode::Centralised,
+            _ => panic!("unknown mode: {}", mode_arg),
+        };
+    }
+
+    // optional arg 7: propagation latency (ms) per hop, overrides the experiment default
+    if let Some(lat) = args.get(7).and_then(|s| s.parse::<u64>().ok()) {
+        config.propagation_latency_ms = lat;
+    }
 
     let mut nodes = std::collections::HashMap::new();
     for i in 0..node_count {
-        nodes.insert(i as u64, Node::new(i as u64, node_count));
+        let mut node = Node::new(i as u64, node_count);
+        for f in &config.founders { node.membership.insert(*f); }
+        nodes.insert(i as u64, node);
     }
 
     let mut simulator = catchup_simulator::simulator::harness::Simulator::new(nodes, windows, config);
