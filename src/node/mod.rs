@@ -1,6 +1,6 @@
-use std::{collections::HashSet};
+use std::collections::{HashMap, HashSet};
 
-use crate::{dag::{Dag, EpochId, Event, EventType::{self, Commit, MembershipProposal, Reject, Vote}, Hash, MembershipAction, NodeId}, merkle::MerkleTree, mls_interface::{MlsInterface, MlsMock}, quorum::Quorum, schedule::Schedule, snapshot::{PendingProposal, Snapshot}, stream::{GlobalStream, LocalStream}, sync::SyncManager};
+use crate::{dag::{Dag, EpochId, Event, EventType::{self, Commit, MembershipProposal, Reject, Vote}, Hash, MembershipAction, NodeId}, merkle::MerkleTree, mls_interface::{MlsInterface, MlsMock}, quorum::Quorum, schedule::{Schedule, planner::critical_path_to_quorum}, snapshot::{PendingProposal, Snapshot}, stream::{GlobalStream, LocalEvent, LocalStream}, sync::SyncManager};
 
 const MAX_SNAPSHOTS: usize = 1000;
 pub struct Node {
@@ -20,7 +20,22 @@ pub struct Node {
     pub committed_proposals: HashSet<Hash>, 
     pub last_processed_idx: usize,
     pub committed_at_ms: Option<u64>,
-    voted_this_epoch: bool
+    pub voted_this_epoch: bool,
+    pub deferred_until_ms: Option<u64>,
+    // Accumulated propagation latency each event carried when it reached this
+    // node (0 for events this node authored). Transport-only, not hashed.
+    pub event_latency: HashMap<Hash, u64>,
+    // Per proposal: max accumulated latency across the votes counted so far.
+    pub vote_max_latency: HashMap<Hash, u64>,
+    // Per proposal: accumulated latency at which this node reached the new epoch.
+    pub proposal_quorum_latency: HashMap<Hash, u64>,
+    // Planner's predicted earliest quorum time, recorded at propose (E4 part C).
+    pub predicted_quorum_ms: Option<u64>,
+    // Commits received out of epoch order are held here, keyed by the epoch the
+    // proposal was raised in, and applied once the node reaches that epoch. This
+    // keeps every node on the same contiguous epoch chain: a node missing a
+    // commit stays behind rather than advancing with a divergent membership.
+    pub pending_commits: HashMap<EpochId, (Hash, MembershipAction, NodeId, u64)>,
 }
 
 impl Node {
@@ -43,6 +58,12 @@ impl Node {
             last_processed_idx: 0,
             committed_at_ms: None,
             voted_this_epoch: false,
+            deferred_until_ms: None,
+            event_latency: HashMap::new(),
+            vote_max_latency: HashMap::new(),
+            proposal_quorum_latency: HashMap::new(),
+            predicted_quorum_ms: None,
+            pending_commits: HashMap::new(),
         }
     }
 
@@ -61,7 +82,9 @@ impl Node {
             parents: self.dag.get_tip_hashes(),
         };
         self.global_stream.push(proposed_event.clone());
-        self.dag.insert_event(proposed_event)
+        let h = self.dag.insert_event(proposed_event);
+        self.event_latency.insert(h, 0);
+        h
     }
 
     pub fn vote(&mut self, proposal_id: Hash){
@@ -72,7 +95,11 @@ impl Node {
             parents: self.dag.get_tip_hashes(),
         };
         self.global_stream.push(vote_event.clone());
+        let vote_hash = vote_event.hash();
         self.dag.insert_event(vote_event);
+        self.event_latency.insert(vote_hash, 0);
+        let entry = self.vote_max_latency.entry(proposal_id).or_insert(0);
+        *entry = (*entry).max(0);
         self.quorum.record_vote(self.node_id, proposal_id);
         self.voted_this_epoch = true;
     }
@@ -85,38 +112,104 @@ impl Node {
             parents: self.dag.get_tip_hashes(),
         };
         self.global_stream.push(reject_event.clone());
+        let reject_hash = reject_event.hash();
         self.dag.insert_event(reject_event);
+        self.event_latency.insert(reject_hash, 0);
         self.quorum.record_rejected_vote(self.node_id, proposal_id);
         self.voted_this_epoch = true; 
     }
 
-    pub fn try_commit(&mut self, proposal_id: Hash, action: MembershipAction, target: NodeId, clock: u64) { 
-        if self.quorum.has_quorum(&proposal_id) && !self.committed_proposals.contains(&proposal_id) {
-            let commit_event = Event {
-                event_type: Commit { proposals: vec![proposal_id], new_epoch_id: self.current_epoch + 1 },
-                epoch: self.current_epoch,
-                author: self.node_id,
-                parents: self.dag.get_tip_hashes(),
-            };
-            self.global_stream.push(commit_event.clone());
-            self.dag.insert_event(commit_event);
-            self.current_epoch += 1;
-            self.mls_interface.apply_commit(action.clone(), target);
-            match action {
-                MembershipAction::Add => { self.membership.insert(target); },
-                MembershipAction::Remove => { self.membership.remove(&target); },
-            };
-            self.committed_proposals.insert(proposal_id);
-            if self.committed_at_ms.is_none() {
-                self.committed_at_ms = Some(clock);
+    // Look up the epoch a proposal was raised in, from the node's history.
+    fn proposal_epoch(&self, proposal_id: &Hash) -> Option<EpochId> {
+        self.global_stream.get_events()
+            .iter()
+            .find(|e| e.hash() == *proposal_id)
+            .map(|e| e.epoch)
+    }
+
+    // Deterministic epoch ownership: exactly one participant may propose at each
+    // epoch, so there is never contention for an epoch slot. Because every node
+    // agrees on the current epoch (Epoch Agreement), they all agree on the owner.
+    // This lets any member propose while keeping the safe one-proposal-per-epoch
+    // structure the contiguous chain relies on.
+    pub fn owns_epoch(&self, group_size: usize) -> bool {
+        group_size > 0 && (self.current_epoch as usize) % group_size == self.node_id as usize
+    }
+
+    // Apply a single committed proposal to local state and advance one epoch.
+    // The caller guarantees this proposal is the one for the current epoch.
+    fn apply_one(&mut self, proposal_id: Hash, action: MembershipAction, target: NodeId, latency: u64, clock: u64) {
+        self.proposal_quorum_latency.entry(proposal_id).or_insert(latency);
+        self.current_epoch += 1;
+        self.mls_interface.apply_commit(action.clone(), target);
+        match action {
+            MembershipAction::Add => { self.membership.insert(target); }
+            MembershipAction::Remove => { self.membership.remove(&target); }
+        }
+        self.committed_proposals.insert(proposal_id);
+        if self.committed_at_ms.is_none() {
+            self.committed_at_ms = Some(clock);
+        }
+        self.voted_this_epoch = false;
+        self.capture_snapshot();
+    }
+
+    // Apply pending commits that have become contiguous with the current epoch.
+    fn drain_pending(&mut self, clock: u64) {
+        while let Some((h, a, t, l)) = self.pending_commits.remove(&self.current_epoch) {
+            if !self.committed_proposals.contains(&h) {
+                self.apply_one(h, a, t, l, clock);
             }
-            self.capture_snapshot();
-            self.voted_this_epoch = false;
         }
     }
 
+    // Integrate a committed proposal, respecting epoch order: apply now if it is
+    // the current epoch's proposal (then drain any that become contiguous),
+    // otherwise buffer it until the node catches up. A commit for an epoch already
+    // passed is a duplicate and ignored.
+    fn integrate_commit(&mut self, proposal_epoch: EpochId, proposal_id: Hash, action: MembershipAction, target: NodeId, latency: u64, clock: u64) {
+        if self.committed_proposals.contains(&proposal_id) {
+            return;
+        }
+        if proposal_epoch == self.current_epoch {
+            self.apply_one(proposal_id, action, target, latency, clock);
+            self.drain_pending(clock);
+        } else if proposal_epoch > self.current_epoch {
+            self.pending_commits.insert(proposal_epoch, (proposal_id, action, target, latency));
+        }
+    }
+
+    pub fn try_commit(&mut self, proposal_id: Hash, action: MembershipAction, target: NodeId, clock: u64) {
+        if !self.quorum.has_quorum(&proposal_id) || self.committed_proposals.contains(&proposal_id) {
+            return;
+        }
+        // Only commit the proposal belonging to this node's current epoch. A node
+        // may observe quorum for a later-epoch proposal (via received votes) before
+        // it has advanced; committing it now would skip an epoch and diverge.
+        let proposal_epoch = self.proposal_epoch(&proposal_id).unwrap_or(self.current_epoch);
+        if proposal_epoch != self.current_epoch {
+            return;
+        }
+        let new_epoch = proposal_epoch + 1;
+        let commit_event = Event {
+            event_type: Commit { proposals: vec![proposal_id], new_epoch_id: new_epoch },
+            epoch: proposal_epoch,
+            author: self.node_id,
+            parents: self.dag.get_tip_hashes(),
+        };
+        self.global_stream.push(commit_event.clone());
+        let commit_hash = commit_event.hash();
+        self.dag.insert_event(commit_event);
+        self.event_latency.insert(commit_hash, 0);
+        // accumulated latency at which this node observed quorum = the slowest
+        // vote that made up the majority
+        let q_lat = self.vote_max_latency.get(&proposal_id).copied().unwrap_or(0);
+        self.apply_one(proposal_id, action, target, q_lat, clock);
+        self.drain_pending(clock);
+    }
+
     pub fn capture_snapshot(&mut self) {
-        let pending_proposals = self.quorum.votes_received
+        let mut pending_proposals: Vec<PendingProposal> = self.quorum.votes_received
             .iter()
             .filter(|(hash, _)| !self.committed_proposals.contains(*hash))
             .map(|(hash, votes)| PendingProposal {
@@ -128,6 +221,7 @@ impl Node {
                     .unwrap_or_default(),
             })
             .collect();
+        pending_proposals.sort_by_key(|p| p.proposal_hash);
 
         let snapshot = Snapshot {
             epoch: self.current_epoch,
@@ -170,7 +264,7 @@ impl Node {
         // Phase 1: Process all received events and record votes
         for event in &new_events {
             match &event.event_type {
-                EventType::MembershipProposal { target, action } => {
+                EventType::MembershipProposal { .. } => {
                     if event.epoch == self.current_epoch {
                         let proposal_hash = event.hash();
                         if !self.voted_this_epoch {
@@ -180,6 +274,9 @@ impl Node {
                 }
                 EventType::Vote { proposal_id } => {
                     self.quorum.record_vote(event.author, *proposal_id);
+                    let vlat = self.event_latency.get(&event.hash()).copied().unwrap_or(0);
+                    let entry = self.vote_max_latency.entry(*proposal_id).or_insert(0);
+                    *entry = (*entry).max(vlat);
                 }
                 EventType::Reject { proposal_id } => {
                     self.quorum.record_rejected_vote(event.author, *proposal_id);
@@ -187,42 +284,47 @@ impl Node {
                         self.voted_this_epoch = false;
                     }
                 }
-                EventType::Commit { proposals, new_epoch_id } => {
+                EventType::Commit { proposals, new_epoch_id: _ } => {
+                    let commit_lat = self.event_latency.get(&event.hash()).copied().unwrap_or(0);
                     for proposal_hash in proposals {
-                        if !self.committed_proposals.contains(proposal_hash) {
-                            self.committed_proposals.insert(*proposal_hash);
-                            self.current_epoch = *new_epoch_id;
-                            if self.committed_at_ms.is_none() {
-                                self.committed_at_ms = Some(clock);
-                            }
-                            if let Some(proposal_event) = self.global_stream.get_events()
-                                .iter()
-                                .find(|e| e.hash() == *proposal_hash)
-                            {
-                                if let EventType::MembershipProposal { target, action } = &proposal_event.event_type {
-                                    match action {
-                                        MembershipAction::Add => { self.membership.insert(*target); }
-                                        MembershipAction::Remove => { self.membership.remove(target); }
-                                    }
-                                }
-                            }
+                        if self.committed_proposals.contains(proposal_hash) {
+                            continue;
+                        }
+                        // resolve the proposal (epoch, action, target) from history;
+                        // topological delivery guarantees it precedes its commit
+                        let resolved = self.global_stream.get_events()
+                            .iter()
+                            .find(|e| e.hash() == *proposal_hash)
+                            .and_then(|e| match &e.event_type {
+                                EventType::MembershipProposal { target, action } => Some((e.epoch, action.clone(), *target)),
+                                _ => None,
+                            });
+                        if let Some((pe, action, target)) = resolved {
+                            self.integrate_commit(pe, *proposal_hash, action, target, commit_lat, clock);
                         }
                     }
-                    self.voted_this_epoch = false;
                 }
                 _ => {}
             }
         }
         
-        // Phase 2: Check for quorum and create commits
-        let proposal_hashes: Vec<_> = self.quorum.votes_received.keys().cloned().collect();
+        // Phase 2: Check for quorum and create commits. Look the proposal up in
+        // the node's full event history, not just this round's newly-received
+        // events: the quorum-completing vote often arrives in a later round than
+        // the proposal, and the node must still commit then.
+        let mut proposal_hashes: Vec<_> = self.quorum.votes_received.keys().cloned().collect();
+        proposal_hashes.sort_unstable();
         for proposal_hash in proposal_hashes {
             if self.quorum.has_quorum(&proposal_hash) {
-                // Find the proposal event to extract target and action
-                if let Some(proposal_event) = events.iter().find(|e| e.hash() == proposal_hash) {
-                    if let EventType::MembershipProposal { target, action } = &proposal_event.event_type {
-                        self.try_commit(proposal_hash, action.clone(), *target, clock);
-                    }
+                let found = self.global_stream.get_events()
+                    .iter()
+                    .find(|e| e.hash() == proposal_hash)
+                    .and_then(|e| match &e.event_type {
+                        EventType::MembershipProposal { target, action } => Some((*target, action.clone())),
+                        _ => None,
+                    });
+                if let Some((target, action)) = found {
+                    self.try_commit(proposal_hash, action, target, clock);
                 }
             }
         }
@@ -244,6 +346,59 @@ impl Node {
             .map(|t| t.get_leaves().clone())
             .unwrap_or_default()
     }
+
+    /// Propose now, recording the planner's predicted quorum time for
+    /// validation against the simulated actual (E4 part C). No deferral:
+    /// waiting is free in the planner model, so proposing early always
+    /// dominates. Orbit-awareness lives in peer selection, not timing.
+    pub fn plan_and_propose(&mut self, target: NodeId, action: MembershipAction, current_time_ms: u64) -> Option<Hash> {
+        if let Some(plan) = critical_path_to_quorum(
+            &self.scheduler.all_contacts,
+            self.node_id,
+            current_time_ms,
+            self.quorum.required_nodes,
+        ) {
+            self.predicted_quorum_ms = Some(plan.earliest_quorum_ms);
+            self.local_stream.push(
+                LocalEvent::QuorumPathComputed {
+                    earliest_quorum_ms: plan.earliest_quorum_ms,
+                    critical_path: plan.critical_path,
+                },
+                current_time_ms,
+            );
+        }
+        Some(self.propose_membership(target, action))
+    }
+
+    /// Contention-aware: earliest quorum time if this node commits its terminal
+    /// to `peer` for this slot, forgoing its other contacts at `t`. Dropping the
+    /// sibling contacts stops the planner routing the proposal back through this
+    /// node to a competing branch, so the peer choice becomes consequential (a
+    /// contention-blind planner rates every neighbour identically otherwise).
+    pub fn quorum_time_committing(&self, peer: NodeId, t: u64) -> u64 {
+        let filtered: Vec<crate::simulator::contact::ContactWindow> = self.scheduler.all_contacts.iter()
+            .filter(|w| {
+                if w.start_ms != t { return true; }
+                let involves_self = w.node_a == self.node_id || w.node_b == self.node_id;
+                if !involves_self { return true; }
+                (w.node_a == self.node_id && w.node_b == peer)
+                    || (w.node_b == self.node_id && w.node_a == peer)
+            })
+            .cloned()
+            .collect();
+        critical_path_to_quorum(&filtered, peer, t, self.quorum.required_nodes)
+            .map(|plan| plan.earliest_quorum_ms).unwrap_or(u64::MAX)
+    }
+
+    /// Recency key for naive selection: most-recently-synced first.
+    pub fn recency_of(&self, peer: NodeId) -> u64 {
+        self.sync_manager.get_last_synced_epoch(peer)
+    }
+
+    /// Whether this node currently holds the proposal (has seen it and voted).
+    pub fn has_proposal(&self) -> bool {
+        !self.quorum.votes_received.is_empty()
+    }
 }
 
 #[test]
@@ -259,6 +414,21 @@ fn test_propose_membership() {
     assert_eq!(node1.current_epoch, 1);
     assert_eq!(node2.current_epoch, 0); // node2 and node3 haven't processed the commit yet
     assert_eq!(node3.current_epoch, 0);
+}
+
+#[test]
+fn test_epoch_ownership() {
+    // Exactly one participant owns each epoch, rotating by (epoch mod group).
+    let n = 3;
+    assert!(Node::new(0, n).owns_epoch(n));   // epoch 0 -> owner 0
+    let mut node1 = Node::new(1, n);
+    assert!(!node1.owns_epoch(n));            // node 1 does not own epoch 0
+    node1.current_epoch = 1;
+    assert!(node1.owns_epoch(n));             // node 1 owns epoch 1
+    node1.current_epoch = 4;
+    assert!(node1.owns_epoch(n));             // and epoch 4 (4 % 3 == 1)
+    node1.current_epoch = 2;
+    assert!(!node1.owns_epoch(n));            // but not epoch 2
 }
 
 #[test]
