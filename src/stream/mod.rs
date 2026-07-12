@@ -1,4 +1,4 @@
-use crate::dag::{NodeId, Event, Hash};
+use crate::dag::{Event, MembershipAction, NodeId};
 
 pub struct GlobalStream{
     stream: Vec<Event>
@@ -15,7 +15,8 @@ pub struct LocalEntry {
 
 pub enum LocalEvent {
     ProposalDeferred {
-        proposal_hash: Hash,
+        target: NodeId,
+        action: MembershipAction,
         deferred_until_ms: u64,
         reason: DeferralReason,
     },
