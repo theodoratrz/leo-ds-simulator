@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::{dag::{NodeId}};
 
@@ -28,4 +28,3 @@ impl ContactWindow {
         (deserialised, node_count)
     }
 }
-
