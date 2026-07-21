@@ -8,13 +8,12 @@ MODES=(short centralised)
 mkdir -p data/results/e3
 
 for n in "${NODES[@]}"; do
-    for topo in "${TOPOLOGIES[@]}"; do
-        for mode in "${MODES[@]}"; do
-            cargo run --release --bin sim -- \
-                data/traces/e3_${topo}_n${n}.json \
-                e3 \
-                data/results/e3/e3_${topo}_n${n}_${mode}.json \
-                0.0 ${SEED} ${mode}
-        done
-    done
+  for topo in "${TOPOLOGIES[@]}"; do
+    cargo run --release --bin sim -- \
+      data/traces/e3_${topo}_n${n}.json e3 \
+      data/results/e3/e3_${topo}_n${n}_short.json 0.0 ${SEED} short
+  done
+  cargo run --release --bin sim -- \
+    data/traces/e3_centralised_n${n}.json e3 \
+    data/results/e3/e3_centralised_n${n}.json 0.0 ${SEED} centralised
 done

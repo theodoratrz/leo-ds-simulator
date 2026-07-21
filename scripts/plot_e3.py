@@ -24,38 +24,48 @@ def completion_rate(data, n):
 
 def collect(results_dir):
     data = {topo: {} for topo in TOPOLOGIES}
+    baseline = {}
     for n in NODE_COUNTS:
         for topo in TOPOLOGIES:
-            for mode in ["short", "centralised"]:
-                path = os.path.join(results_dir, f"e3_{topo}_n{n}_{mode}.json")
-                if os.path.exists(path):
-                    data[topo][(n, mode)] = load(path)
-    return data
+            path = os.path.join(results_dir, f"e3_{topo}_n{n}_short.json")
+            if os.path.exists(path):
+                data[topo][n] = load(path)
+        path = os.path.join(results_dir, f"e3_centralised_n{n}.json")
+        if os.path.exists(path):
+            baseline[n] = load(path)
+    return data, baseline
 
 def plot(results_dir, output_path):
-    data = collect(results_dir)
+    data, baseline = collect(results_dir)
     fig, (ax_rate, ax_bytes) = plt.subplots(1, 2, figsize=(12, 5))
 
     for topo in TOPOLOGIES:
-        color = COLORS[topo]
-        marker = MARKERS[topo]
-        for mode, linestyle in [("short", "-"), ("centralised", "--")]:
-            ns, rates, byts = [], [], []
-            for n in NODE_COUNTS:
-                d = data[topo].get((n, mode))
-                if d is None:
-                    continue
-                ns.append(n)
-                rates.append(completion_rate(d, n))
-                byts.append(sum(w["bytes_transferred"] for w in d["windows"]))
-            label = f"{topo.capitalize()} ({'decentralised' if mode == 'short' else 'centralised'})"
-            ax_rate.plot(ns, rates, marker=marker, linestyle=linestyle, label=label, color=color)
-            ax_bytes.plot(ns, byts, marker=marker, linestyle=linestyle, label=label, color=color)
+        ns, rates, byts = [], [], []
+        for n in NODE_COUNTS:
+            d = data[topo].get(n)
+            if d is None:
+                continue
+            ns.append(n)
+            rates.append(last_commit_s(d) / 5400)
+            byts.append(sum(w["bytes_transferred"] for w in d["windows"]))
+        label = f"{topo.capitalize()} (decentralised)"
+        ax_rate.plot(ns, rates, marker=MARKERS[topo], linestyle="-", label=label, color=COLORS[topo])
+        ax_bytes.plot(ns, byts, marker=MARKERS[topo], linestyle="-", label=label, color=COLORS[topo])
 
-    ax_rate.set_title("Proposal Completion Rate")
+    ns, rates, byts = [], [], []
+    for n in NODE_COUNTS:
+        d = baseline.get(n)
+        if d is None:
+            continue
+        ns.append(n)
+        rates.append(last_commit_s(d) / 5400)
+        byts.append(sum(w["bytes_transferred"] for w in d["windows"]))
+    ax_rate.plot(ns, rates, marker="D", linestyle="--", label="Centralised DS (star)", color="tab:green")
+    ax_bytes.plot(ns, byts, marker="D", linestyle="--", label="Centralised DS (star)", color="tab:green")
+
+    ax_rate.set_title("Time to Last Commit")
     ax_rate.set_xlabel("Node count")
-    ax_rate.set_ylabel("Fraction of proposals committed")
-    ax_rate.set_ylim(0, 1.1)
+    ax_rate.set_ylabel("Orbits")
     ax_rate.legend(fontsize=8)
 
     ax_bytes.set_title("Total Bytes Transferred")
