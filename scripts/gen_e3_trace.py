@@ -7,7 +7,8 @@ BRIDGE_STAGGER_MS = 150000
 
 def gen_bridge_trace(n: int) -> list[dict]:
     windows = []
-    periods = n + 2
+    #periods = n + 2
+    periods = n * 3
     mid = n // 2
     cluster_a = list(range(mid))
     cluster_b = list(range(mid, n))
@@ -24,7 +25,8 @@ def gen_bridge_trace(n: int) -> list[dict]:
 
 def gen_ring_trace(n: int) -> list[dict]:
     windows = []
-    periods = n + 2
+    #periods = n + 2
+    periods = n * 3
     for i in range(n):
         j = (i + 1) % n
         for p in range(periods):
@@ -33,11 +35,23 @@ def gen_ring_trace(n: int) -> list[dict]:
 
 def gen_mesh_trace(n: int) -> list[dict]:
     windows = []
-    periods = n + 2
+    #periods = n + 2
+    periods = n * 3
     for i in range(n):
         for j in range(i + 1, n):
             for p in range(periods):
                 windows.append({"node_a": i, "node_b": j, "start_ms": p * LEO_PERIOD_MS, "duration_ms": BRIDGE_DURATION_MS})
+    return windows
+
+def gen_centralised_trace(n: int) -> list[dict]:
+    windows = []
+    ##periods = n + 2
+    periods = n * 3
+    for p in range(periods):
+        for peer in range(1, n):
+            windows.append({"node_a": 0, "node_b": peer,
+                            "start_ms": p * LEO_PERIOD_MS,
+                            "duration_ms": BRIDGE_DURATION_MS})
     return windows
 
 def write(path: str, windows: list[dict]):
@@ -48,6 +62,7 @@ def write(path: str, windows: list[dict]):
 
 if __name__ == "__main__":
     for n in [6, 10, 14]:
+        write(f"data/traces/e3_centralised_n{n}.json", gen_centralised_trace(n))
         write(f"data/traces/e3_bridge_n{n}.json", gen_bridge_trace(n))
         write(f"data/traces/e3_ring_n{n}.json", gen_ring_trace(n))
         write(f"data/traces/e3_mesh_n{n}.json", gen_mesh_trace(n))

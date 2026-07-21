@@ -4,7 +4,7 @@ import os
 import sys
 from plot_common import plot_series
 
-DURATIONS = [5000, 10000, 30000, 60000, 90000, 120000, 300000]
+DURATIONS = [1000, 2000, 3000, 4000, 5000, 10000, 30000, 60000, 90000, 120000, 300000]
 MODES = ["short", "normal", "off"]
 LABELS = {"short": "Short (0 RTT)", "normal": "Normal (1 RTT)", "off": "Off (2 RTT, no pre-comp)"}
 COLORS = {"short": "tab:blue", "normal": "tab:orange", "off": "tab:red"}

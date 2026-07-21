@@ -25,5 +25,5 @@ def write(path: str, windows: list[dict]):
     print(f"wrote {path} ({len(windows)} windows)")
 
 if __name__ == "__main__":
-    for duration in [5000, 10000, 30000, 60000, 90000, 120000, 300000]:
+    for duration in [1000, 2000, 3000, 4000, 5000, 10000, 30000, 60000, 90000, 120000, 300000]:
         write(f"data/traces/e2_dur{duration}.json", gen_bridge_trace(duration))
