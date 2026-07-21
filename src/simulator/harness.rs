@@ -61,8 +61,8 @@
                     });
                     // only mark as proposed when actually submitted
                     self.nodes.get_mut(&proposer).unwrap().proposed_targets.insert(target);
-                    let new_events = self.nodes.get_mut(&proposer).unwrap().process_events(self.clock);
-                    self.update_proposal_metrics_from_events(&new_events, proposer, self.clock);
+                    self.nodes.get_mut(&proposer).unwrap().process_events(self.clock);
+                    self.record_commits(proposer, self.clock);
                 }
             }
         }
@@ -308,6 +308,22 @@
             self.apply_events_and_update_state(window, events_a_to_b, events_b_to_a, hop_cost, utilisation, true);
         }
 
+        fn record_commits(&mut self, node_id: NodeId, clock: u64) {
+            let committed: Vec<Hash> = self.nodes[&node_id].committed_proposals.iter().copied().collect();
+            for h in committed {
+                let acc = self.nodes[&node_id].proposal_quorum_latency.get(&h).copied();
+                if let Some(metric) = self.proposal_timeline.get_mut(&h) {
+                    metric.node_committed_at_ms.entry(node_id).or_insert(clock);
+                    if let Some(a) = acc {
+                        metric.accumulated_latency_ms.entry(node_id).or_insert(a);
+                    }
+                    if metric.status == ProposalStatus::Pending {
+                        metric.status = ProposalStatus::Committed;
+                    }
+                }
+            }
+        }
+
         fn run_contact_centralised(&mut self, window: &ContactWindow) {
             let events_a_to_b = {
                 let node_a = self.nodes.get(&window.node_a).unwrap();
@@ -347,8 +363,10 @@
             self.deliver(window.node_b, window.node_a, &events_b_to_a, hop_cost);
             let new_events_a = self.nodes.get_mut(&window.node_a).unwrap().process_events(self.clock);
             let new_events_b = self.nodes.get_mut(&window.node_b).unwrap().process_events(self.clock);
-            self.update_proposal_metrics_from_events(&new_events_a, window.node_a, self.clock);
-            self.update_proposal_metrics_from_events(&new_events_b, window.node_b, self.clock);
+            self.record_commits(window.node_a, self.clock);
+            self.record_commits(window.node_b, self.clock);
+            //self.update_proposal_metrics_from_events(&new_events_a, window.node_a, self.clock);
+            //self.update_proposal_metrics_from_events(&new_events_b, window.node_b, self.clock);
             self.nodes.get_mut(&window.node_a).unwrap().rebuild_merkle_tree();
             self.nodes.get_mut(&window.node_b).unwrap().rebuild_merkle_tree();
             let node_a_tip = self.nodes.get(&window.node_a).unwrap().get_tip();

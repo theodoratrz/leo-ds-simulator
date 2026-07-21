@@ -280,7 +280,14 @@ impl Node {
                 }
                 EventType::Reject { proposal_id } => {
                     self.quorum.record_rejected_vote(event.author, *proposal_id);
-                    if self.quorum.has_rejected(proposal_id) {
+                    // if self.quorum.has_rejected(proposal_id) {
+                    //     self.voted_this_epoch = false;
+                    // }
+                    if self.quorum.has_rejected(proposal_id)
+                        && self.quorum.votes_received
+                            .get(proposal_id)
+                            .is_some_and(|v| v.contains(&self.node_id))
+                    {
                         self.voted_this_epoch = false;
                     }
                 }
