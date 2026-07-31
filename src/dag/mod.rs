@@ -30,6 +30,12 @@ pub enum EventType {
     PcsKeyUpdateProposal{
         target: NodeId,
     },
+    // Application-layer message payload. Carries no consensus meaning: it does not vote, advance epochs, or change membership, but it occupies the
+    // global stream and must be reconciled on catch-up, exactly like real secure-messaging traffic. 
+    //Used by E1's background-traffic variant to make the reconciliation backlog grow with disconnection duration.
+    AppMessage{
+        author_seq: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -126,23 +132,33 @@ impl Dag {
         return result;
     }
 
+    // Events the peer (whose known frontier is `last_known_head`) cannot already have: everything that is NOT an ancestor of that head, 
+    // returned in topological order.
+    // Computing the ancestor set: it may over-send events the peer has  since obtained via another path (harmless; receipt is idempotent), but it
+    // never under-sends.
     pub fn get_events_since(&self, last_known_head: &Hash) -> Vec<Event> {
-        let sorted: Vec<Hash> = self.topo_sort();
-        let pos = sorted.iter().position(|h| h == last_known_head);
-        match pos {
-            Some(i) => sorted[i + 1..]
-                .iter()
-                .filter_map(|h| self.events.get(h))
-                .cloned()
-                .collect(),
-            // head unknown to us: send everything, in topological (deterministic)
-            // order rather than raw HashMap order
-            None => self.topo_sort()
-                .iter()
-                .filter_map(|h| self.events.get(h))
-                .cloned()
-                .collect(),
+        if !self.events.contains_key(last_known_head) {
+            // head unknown to us: send everything, deterministically ordered
+            return self.get_all_events();
         }
+        // Ancestor set of the head (inclusive) = what the peer provably has.
+        let mut ancestors: HashSet<Hash> = HashSet::new();
+        let mut stack = vec![*last_known_head];
+        while let Some(h) = stack.pop() {
+            if !ancestors.insert(h) {
+                continue;
+            }
+            if let Some(ev) = self.events.get(&h) {
+                for p in &ev.parents {
+                    stack.push(*p);
+                }
+            }
+        }
+        self.topo_sort()
+            .iter()
+            .filter(|h| !ancestors.contains(*h))
+            .filter_map(|h| self.events.get(h).cloned())
+            .collect()
     }
 
     pub fn get_all_events(&self) -> Vec<Event> {
