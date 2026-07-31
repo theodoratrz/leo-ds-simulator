@@ -71,6 +71,21 @@ impl Node {
         self.dag.get_tip_hashes().last().cloned()
     }
     
+    // Emit an application-message payload event into the global stream. No consensus effect; it simply accumulates and must be reconciled on
+    // catch-up. Used to generate background traffic during disconnection.
+    pub fn emit_app_message(&mut self, seq: u64) -> Hash {
+        let msg_event = Event {
+            event_type: EventType::AppMessage { author_seq: seq },
+            epoch: self.current_epoch,
+            author: self.node_id,
+            parents: self.dag.get_tip_hashes(),
+        };
+        self.global_stream.push(msg_event.clone());
+        let h = self.dag.insert_event(msg_event);
+        self.event_latency.insert(h, 0);
+        h
+    }
+
     pub fn propose_membership(&mut self, target: NodeId, action: MembershipAction) -> Hash{
         let proposed_event = Event {
             event_type: MembershipProposal {
@@ -127,11 +142,9 @@ impl Node {
             .map(|e| e.epoch)
     }
 
-    // Deterministic epoch ownership: exactly one participant may propose at each
-    // epoch, so there is never contention for an epoch slot. Because every node
-    // agrees on the current epoch (Epoch Agreement), they all agree on the owner.
-    // This lets any member propose while keeping the safe one-proposal-per-epoch
-    // structure the contiguous chain relies on.
+    // Deterministic epoch ownership: exactly one participant may propose at each epoch, so there is never contention for an epoch slot. 
+    //Because every node agrees on the current epoch (Epoch Agreement), they all agree on the owner.
+    // This lets any member propose while keeping the safe one-proposal-per-epoch structure the contiguous chain relies on.
     pub fn owns_epoch(&self, group_size: usize) -> bool {
         group_size > 0 && (self.current_epoch as usize) % group_size == self.node_id as usize
     }
@@ -163,10 +176,8 @@ impl Node {
         }
     }
 
-    // Integrate a committed proposal, respecting epoch order: apply now if it is
-    // the current epoch's proposal (then drain any that become contiguous),
-    // otherwise buffer it until the node catches up. A commit for an epoch already
-    // passed is a duplicate and ignored.
+    // Integrate a committed proposal, respecting epoch order: apply now if it is the current epoch's proposal (then drain any that become contiguous),
+    // otherwise buffer it until the node catches up. A commit for an epoch already passed is a duplicate and ignored.
     fn integrate_commit(&mut self, proposal_epoch: EpochId, proposal_id: Hash, action: MembershipAction, target: NodeId, latency: u64, clock: u64) {
         if self.committed_proposals.contains(&proposal_id) {
             return;
@@ -183,9 +194,8 @@ impl Node {
         if !self.quorum.has_quorum(&proposal_id) || self.committed_proposals.contains(&proposal_id) {
             return;
         }
-        // Only commit the proposal belonging to this node's current epoch. A node
-        // may observe quorum for a later-epoch proposal (via received votes) before
-        // it has advanced; committing it now would skip an epoch and diverge.
+        // Only commit the proposal belonging to this node's current epoch. 
+        //A node may observe quorum for a later-epoch proposal (via received votes) before it has advanced; committing it now would skip an epoch and diverge.
         let proposal_epoch = self.proposal_epoch(&proposal_id).unwrap_or(self.current_epoch);
         if proposal_epoch != self.current_epoch {
             return;
@@ -315,10 +325,8 @@ impl Node {
             }
         }
         
-        // Phase 2: Check for quorum and create commits. Look the proposal up in
-        // the node's full event history, not just this round's newly-received
-        // events: the quorum-completing vote often arrives in a later round than
-        // the proposal, and the node must still commit then.
+        // Phase 2: Check for quorum and create commits. Look the proposal up in the node's full event history, not just this round's newly-received
+        // events: the quorum-completing vote often arrives in a later round than the proposal, and the node must still commit then.
         let mut proposal_hashes: Vec<_> = self.quorum.votes_received.keys().cloned().collect();
         proposal_hashes.sort_unstable();
         for proposal_hash in proposal_hashes {
@@ -354,10 +362,8 @@ impl Node {
             .unwrap_or_default()
     }
 
-    /// Propose now, recording the planner's predicted quorum time for
-    /// validation against the simulated actual (E4 part C). No deferral:
-    /// waiting is free in the planner model, so proposing early always
-    /// dominates. Orbit-awareness lives in peer selection, not timing.
+    // Propose now, recording the planner's predicted quorum time for validation against the simulated actual (E4 part C). 
+    //No deferral: waiting is free in the planner model, so proposing early always dominates. Orbit-awareness lives in peer selection, not timing.
     pub fn plan_and_propose(&mut self, target: NodeId, action: MembershipAction, current_time_ms: u64) -> Option<Hash> {
         if let Some(plan) = critical_path_to_quorum(
             &self.scheduler.all_contacts,
@@ -377,11 +383,9 @@ impl Node {
         Some(self.propose_membership(target, action))
     }
 
-    /// Contention-aware: earliest quorum time if this node commits its terminal
-    /// to `peer` for this slot, forgoing its other contacts at `t`. Dropping the
-    /// sibling contacts stops the planner routing the proposal back through this
-    /// node to a competing branch, so the peer choice becomes consequential (a
-    /// contention-blind planner rates every neighbour identically otherwise).
+    // Contention-aware: earliest quorum time if this node commits its terminal to peer for this slot, forgoing its other contacts at t. 
+    //Dropping the sibling contacts stops the planner routing the proposal back through this node to a competing branch, so the peer choice becomes consequential 
+    //(a contention-blind planner rates every neighbour identically otherwise).
     pub fn quorum_time_committing(&self, peer: NodeId, t: u64) -> u64 {
         let filtered: Vec<crate::simulator::contact::ContactWindow> = self.scheduler.all_contacts.iter()
             .filter(|w| {
@@ -397,12 +401,12 @@ impl Node {
             .map(|plan| plan.earliest_quorum_ms).unwrap_or(u64::MAX)
     }
 
-    /// Recency key for naive selection: most-recently-synced first.
+    // Recency key for naive selection: most-recently-synced first.
     pub fn recency_of(&self, peer: NodeId) -> u64 {
         self.sync_manager.get_last_synced_epoch(peer)
     }
 
-    /// Whether this node currently holds the proposal (has seen it and voted).
+    // Whether this node currently holds the proposal (has seen it and voted).
     pub fn has_proposal(&self) -> bool {
         !self.quorum.votes_received.is_empty()
     }
