@@ -14,10 +14,42 @@ fn main() {
 
     let (windows, node_count) = ContactWindow::load_contact_trace(trace_path);
 
+    // Centralised baseline (E5): the highest node id is the authoritative hub; 
+    // every other node is a client group member. Founders = all clients;
+    // client 0 raises a single external Add, exactly as the decentralised E5 goal does, so both arms answer the same question.
+    if experiment == "hub" {
+        use catchup_simulator::simulator::hub::HubSimulator;
+        let hub_id = (node_count - 1) as u64;
+        let clients: Vec<u64> = (0..hub_id).collect();
+        let mut config = SimConfig::e1(node_count, 0.0, seed);
+        config.mode = SimMode::Centralised;
+        config.founders = clients;
+        let target = node_count as u64; // fresh external member, distinct from the hub
+        let mut sim = HubSimulator::new(node_count, hub_id, windows, config);
+
+        // Background traffic at the same rate and generator count as the
+        // decentralised arm, so both architectures carry an identical offered
+        // load (param slot carries the rate; 0 disables).
+        let rate = param as usize;
+        if rate > 0 {
+            sim.with_traffic(rate, vec![0, hub_id.saturating_sub(1)]);
+        }
+        sim.seed_add(0, target);
+        let metrics = sim.run();
+        ExperimentMetrics::write_results(&metrics, output_path);
+        return;
+    }
+
     let mut config = match experiment {
         "e1" => SimConfig::e1(node_count, param, seed),
         "e2" => SimConfig::e2(node_count, param as u64, 30000), // 30s threshold default
         "e3" => SimConfig::e3(node_count),
+        "e5" => {
+            let mut c = SimConfig::e5(node_count);
+            c.traffic_rate = param as usize;
+            c
+        }
+        "e1t" => SimConfig::e1_traffic(node_count, param as usize),
         "concurrent" => SimConfig::concurrent(node_count),
         "e4" => match mode_arg {
             "aware" => SimConfig::e4_aware(node_count),
@@ -34,6 +66,7 @@ fn main() {
             "normal" => SimMode::Normal,
             "off" => SimMode::Off,
             "centralised" => SimMode::Centralised,
+            "fullresync" => SimMode::FullResync,
             _ => panic!("unknown mode: {}", mode_arg),
         };
     }
