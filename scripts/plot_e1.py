@@ -1,166 +1,134 @@
-import json
-import glob
-import os
+"""
+E1 figures.
 
+Two distinct results, one script:
+
+  * plain E1 
+      Bandwidth vs disconnection duration, resource-aware vs naive full-resync.
+      Only bandwidth is plotted: first-commit, last-commit and coverage are identical across 
+      the two arms because commit timing is dictated by the
+      contact schedule (when the bridge opens), not by the catch-up strategy.
+
+  * E1t traffic 
+      Same bridged missed-window setup, but each cluster emits background application traffic 
+      every slot (rate below), so the reconciliation backlog grows with absence. 
+      The resource-aware saving then widens with disconnection duration, the cost-scales-with-absence result.
+"""
+import json
+import os
+import sys
+
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from plot_common import plot_series
 
 MISSED_WINDOWS = [1, 2, 4, 8, 16]
-TOTAL_NODES = 6
-MODES = ["short", "centralised"]
-LABELS = {
-    "short": "Decentralised (Orbit)",
-    "centralised": "Centralised DS",
-    "normal": "Normal (1 RTT)",
-    "off": "Off (2 RTT)",
-}
-MARKERS = {"short": "s", "centralised": "^", "normal": "o", "off": "x"}
-COLORS = {"short": "tab:blue", "centralised": "tab:orange",
-          "normal": "tab:green", "off": "tab:red"}
-SHORT = {"short": "Orbit", "centralised": "Central", "normal": "Normal", "off": "Off"}
+TRAFFIC_RATE = 5  # messages per generator per slot in the E1t runs (for the caption)
+
+NORMAL = "#1f6f8b"  # verified differential (1 RTT)
+SHORT = "#5b2a86"   # blind-push differential (0 RTT)
+NAIVE = "#c1440e"   # naive full-resync
+RATIO = "#5b2a86"
 
 
-def load(path):
-    with open(path) as f:
-        return json.load(f)
+def total_bytes(path):
+    """Sum of bytes across all windows, or None if the file is absent/unreadable."""
+    try:
+        with open(path) as f:
+            d = json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+    return sum(w.get("bytes_transferred", 0) for w in d.get("windows", []))
 
 
-def proposal_metrics(path):
-    """Trace-time and accumulated-latency summary of the first proposal."""
-    data = load(path)
-    timeline = data.get("proposal_timeline", [])
-    bandwidth = sum(w["bytes_transferred"] for w in data["windows"])
-    spilled = sum(1 for w in data["windows"] if not w["sync_complete"])
-    if timeline and timeline[0]["node_committed_at_ms"]:
-        p = timeline[0]
-        commit_times = list(p["node_committed_at_ms"].values())
-        acc = list(p.get("accumulated_latency_ms", {}).values())
-        return {
-            "first_commit": min(commit_times) / 1000,
-            "last_commit": max(commit_times) / 1000,
-            "spread": (max(commit_times) - min(commit_times)) / 1000,
-            "coverage": len(commit_times) / TOTAL_NODES,
-            "acc_latency": (max(acc) / 1000) if acc else 0.0,
-            "bandwidth": bandwidth,
-            "spilled": spilled,
-            "committed": True,
-        }
-    return {
-        # not committed: break the latency line rather than plotting a
-        # misleading zero (failure is shown in coverage / spilled panels)
-        "first_commit": 0, "last_commit": 0, "spread": 0, "coverage": 0,
-        "acc_latency": float("nan"), "bandwidth": bandwidth, "spilled": spilled,
-        "committed": False,
-    }
+def series(results_dir, prefix):
+    """Return (missed, normal_kb, short_kb, naive_kb) over the points on disk.
+    Normal is the verified differential (headline); Short is the blind-push
+    differential; fullresync is the naive ceiling."""
+    missed, normal, short, naive = [], [], [], []
+    for m in MISSED_WINDOWS:
+        v = total_bytes(f"{results_dir}/{prefix}_missed{m}_normal.json")
+        a = total_bytes(f"{results_dir}/{prefix}_missed{m}_short.json")
+        n = total_bytes(f"{results_dir}/{prefix}_missed{m}_fullresync.json")
+        if a is None or n is None:
+            continue
+        missed.append(m)
+        normal.append((v / 1000.0) if v is not None else float("nan"))
+        short.append(a / 1000.0)
+        naive.append(n / 1000.0)
+    return missed, normal, short, naive
 
 
-# ----- Figure 1: partition duration sweep (trace time) -----------------------
+# ----- Figure 1: plain E1, bandwidth only --------------------
 
-def plot_missed_windows(output_path):
-    results = {m: {k: [] for k in
-                   ("first_commit", "last_commit", "coverage", "bandwidth")}
-               for m in MODES}
-    for missed in MISSED_WINDOWS:
-        for mode in MODES:
-            path = f"data/results/e1/e1_missed{missed}_{mode}.json"
-            if not os.path.exists(path):
-                continue
-            m = proposal_metrics(path)
-            for k in results[mode]:
-                results[mode][k].append(m[k])
+def plot_plain_e1(output_path="figures/e1.png", results_dir="data/results/e1"):
+    missed, normal, short, naive = series(results_dir, "e1")
+    if not missed:
+        print(f"no plain-E1 results in {results_dir} - skipping")
+        return
 
-    fig, axes = plt.subplots(2, 2, figsize=(12, 9))
-    (ax_first, ax_last), (ax_cov, ax_bw) = axes
+    fig, ax = plt.subplots(figsize=(6.4, 4.4))
+    ax.plot(missed, naive, "^-", color=NAIVE, label="Naive (full resync)")
+    ax.plot(missed, short, "s-", color=SHORT, label="Differential, blind push (Short, 0 RTT)")
+    ax.plot(missed, normal, "o-", color=NORMAL, label="Differential, verified (Normal, 1 RTT)")
+    ax.set_xlabel("Missed LEO windows (disconnection duration)")
+    ax.set_ylabel("Total bytes transferred (KB)")
+    ax.set_title("E1 - Catch-up bandwidth vs disconnection duration")
+    ax.set_ylim(bottom=0)
+    ax.grid(True, alpha=0.3)
+    ax.legend()
+    ax.text(0.5, -0.22,
+            "Commit timing and node coverage are identical across arms "
+            "(bridge-scheduled, not strategy-dependent); only bandwidth differs.",
+            transform=ax.transAxes, ha="center", va="top", fontsize=8, color="0.35")
 
-    for ax, key in [(ax_first, "first_commit"), (ax_last, "last_commit"),
-                    (ax_cov, "coverage"), (ax_bw, "bandwidth")]:
-        series = [{"label": LABELS[m], "y": results[m][key],
-                   "color": COLORS[m], "marker": MARKERS[m], "short": SHORT[m]}
-                  for m in MODES if results[m]["last_commit"]]
-        plot_series(ax, MISSED_WINDOWS, series)
-
-    for ax, title, ylabel in [
-        (ax_first, "Time to First Commit", "Time (s)"),
-        (ax_last, "Full Convergence (last commit)", "Time (s)"),
-        (ax_cov, "Node Coverage", "Fraction committed"),
-        (ax_bw, "Total Bandwidth", "Bytes transferred"),
-    ]:
-        ax.set_title(title)
-        ax.set_xlabel("Missed LEO windows")
-        ax.set_ylabel(ylabel)
-        ax.set_ylim(bottom=0)
-        ax.grid(True, alpha=0.3)
-        ax.legend()
-    ax_cov.set_ylim(0, 1.1)
-
-    fig.suptitle("E1 - Partition Recovery vs Missed Windows (latency = 0)", fontsize=14)
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
     plt.tight_layout()
-    os.makedirs("figures", exist_ok=True)
-    plt.savefig(output_path, dpi=150)
+    plt.savefig(output_path, dpi=150, bbox_inches="tight")
     plt.close()
     print(f"saved {output_path}")
 
 
-# ----- Figure 2: latency sweep (the accumulated-latency result) --------------
-
-def plot_latency_sweep(output_path):
-    files = glob.glob("data/results/e1_lat/*.json")
-    if not files:
-        print("no latency-sweep results (run scripts/run_e1_latency.sh) - skipping")
+# ----- Figure 2: E1t traffic: cost + widening ratio --
+def plot_traffic_e1(output_path="figures/e1_traffic.png", results_dir="data/results/e1t"):
+    missed, normal, short, naive = series(results_dir, "e1t")
+    if not missed:
+        print(f"no E1t traffic results in {results_dir} - skipping")
         return
 
-    lats, modes = set(), set()
-    for f in files:
-        name = os.path.basename(f).replace(".json", "")
-        _, mode, lat = name.split("_")
-        modes.add(mode)
-        lats.add(int(lat[3:]))
-    lats = sorted(lats)
-    modes = [m for m in ("short", "normal", "off", "centralised") if m in modes]
+    ratio = [n / v for v, n in zip(normal, naive)]
 
-    data = {m: {"acc": [], "spilled": [], "coverage": []} for m in modes}
-    for mode in modes:
-        for lat in lats:
-            path = f"data/results/e1_lat/m4_{mode}_lat{lat}.json"
-            if not os.path.exists(path):
-                for k in data[mode]:
-                    data[mode][k].append(float("nan"))
-                continue
-            m = proposal_metrics(path)
-            data[mode]["acc"].append(m["acc_latency"])
-            data[mode]["spilled"].append(m["spilled"])
-            data[mode]["coverage"].append(m["coverage"])
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 4.2))
 
-    lat_s = [l / 1000 for l in lats]
-    fig, (ax_acc, ax_spill, ax_cov) = plt.subplots(1, 3, figsize=(16, 5))
+    ax1.plot(missed, naive, "^-", color=NAIVE, label="Naive (full resync)")
+    ax1.plot(missed, short, "s-", color=SHORT, label="Differential, blind push (Short, 0 RTT)")
+    ax1.plot(missed, normal, "o-", color=NORMAL, label="Differential, verified (Normal, 1 RTT)")
+    ax1.set_xlabel("Missed LEO windows (disconnection duration)")
+    ax1.set_ylabel("Total bytes transferred (KB)")
+    ax1.set_title("Catch-up cost vs absence")
+    ax1.set_ylim(bottom=0)
+    ax1.grid(True, alpha=0.3)
+    ax1.legend()
 
-    for ax, key in [(ax_acc, "acc"), (ax_spill, "spilled"), (ax_cov, "coverage")]:
-        series = [{"label": LABELS[m], "y": data[m][key],
-                   "color": COLORS[m], "marker": MARKERS[m], "short": SHORT[m]} for m in modes]
-        plot_series(ax, lat_s, series)
+    ax2.plot(missed, ratio, "o-", color=RATIO)
+    ax2.set_xlabel("Missed LEO windows (disconnection duration)")
+    ax2.set_ylabel("Naive / verified differential (x)")
+    ax2.set_title("Differential saving widens with absence")
+    ax2.grid(True, alpha=0.3)
 
-    ax_acc.set_title("Accumulated Protocol Latency\n(hop cost x distance to quorum)")
-    ax_acc.set_ylabel("Accumulated latency (s)")
-    ax_spill.set_title("Spilled Windows\n(negotiation didn't fit)")
-    ax_spill.set_ylabel("Windows spilled")
-    ax_cov.set_title("Node Coverage\n(did quorum complete?)")
-    ax_cov.set_ylabel("Fraction committed")
-    ax_cov.set_ylim(-0.05, 1.1)
-
-    for ax in (ax_acc, ax_spill):
-        ax.set_ylim(bottom=0)
-    for ax in (ax_acc, ax_spill, ax_cov):
-        ax.set_xlabel("Per-hop propagation latency (s)")
-        ax.grid(True, alpha=0.3)
-        ax.legend()
-
-    fig.suptitle("E1 - Latency Sweep (fixed partition, missed = 4)", fontsize=14)
-    plt.tight_layout()
+    fig.suptitle(
+        f"E1t - Background traffic ({TRAFFIC_RATE} msgs/generator/slot)",
+        fontsize=12,
+    )
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    plt.tight_layout(rect=(0, 0, 1, 0.96))
     plt.savefig(output_path, dpi=150)
     plt.close()
     print(f"saved {output_path}")
 
 
 if __name__ == "__main__":
-    plot_missed_windows("figures/e1.png")
-    plot_latency_sweep("figures/e1_latency.png")
+    plain_dir = sys.argv[1] if len(sys.argv) > 1 else "data/results/e1"
+    traffic_dir = sys.argv[2] if len(sys.argv) > 2 else "data/results/e1t"
+    plot_plain_e1(results_dir=plain_dir)
+    plot_traffic_e1(results_dir=traffic_dir)
