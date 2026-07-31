@@ -3,10 +3,8 @@ use std::cmp::Reverse;
 use crate::dag::NodeId;
 use crate::simulator::contact::ContactWindow;
 
-/// Small per-hop relay cost used only to break ties between paths that reach
-/// quorum in the same contact window: fewer hops rank earlier. Orders of
-/// magnitude below a contact window, so it never changes which orbit quorum
-/// lands in.
+// Small per-hop relay cost used only to break ties between paths that reach quorum in the same contact window: 
+//fewer hops rank earlier. Orders of magnitude below a contact window, so it never changes which orbit quorum lands in.
 const HOP_COST_MS: u64 = 1000;
 
 #[derive(Debug, Clone)]
@@ -62,8 +60,7 @@ pub fn critical_path_to_quorum(contacts: &[ContactWindow], from_node: NodeId, cu
                 continue;
             }
 
-            // arrival at neighbour is when the window opens (or when we arrive
-            // if later), plus a small per-hop relay cost so that, among paths
+            // arrival at neighbour is when the window opens (or when we arriveif later), plus a small per-hop relay cost so that, among paths
             // reaching quorum at the same orbit, fewer-hop paths rank earlier.
             // Negligible against orbital periods; acts as a tie-breaker.
             let new_cost = cost.max(window_start) + HOP_COST_MS;
@@ -74,13 +71,11 @@ pub fn critical_path_to_quorum(contacts: &[ContactWindow], from_node: NodeId, cu
         }
     }
 
-    // after forward pass: earliest_arrival maps node -> time proposal reaches it
-    // each node self-votes immediately on receipt, so its vote is available at arrival_time
+    // after forward pass: earliest_arrival maps node -> time proposal reaches it each node self-votes immediately on receipt, so its vote is available at arrival_time
     // any node that can receive quorum_size arrivals (including self) achieves quorum
 
-    // group arrival times, sort, find first time any node has quorum_size nodes reachable by that time
-    // simplification: quorum is global — when quorum_size nodes have received the proposal,
-    // the one who received it last observes quorum at that moment
+    // group arrival times, sort, find first time any node has quorum_size nodes reachable by that time simplification: 
+    //quorum is global — when quorum_size nodes have received the proposal, the one who received it last observes quorum at that moment
 
     let mut arrivals: Vec<(NodeId, u64)> = earliest_arrival.into_iter().collect();
     arrivals.sort_by_key(|&(_, t)| t);
