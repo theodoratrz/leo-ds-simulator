@@ -6,13 +6,12 @@ pub mod planner;
 
 pub struct ScheduleEntry {
     peer: NodeId,
-    window_start: u64,
     window_duration: u64,
 }
 
 impl ScheduleEntry {
-    pub fn new(peer: NodeId, window_start: u64, window_duration: u64) -> Self {
-        ScheduleEntry { peer, window_start, window_duration }
+    pub fn new(peer: NodeId, window_duration: u64) -> Self {
+        ScheduleEntry { peer, window_duration }
     }
 
     pub fn is_long_enough_for_normal_mode(&self, threshold: u64) -> bool {
