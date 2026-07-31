@@ -1,4 +1,14 @@
-/target
-/.venv
-/target 2
-*.json
+/target/
+
+.venv/
+__pycache__/
+*.py[cod]
+
+# macOS
+.DS_Store
+
+demo-run.log
+
+/data/traces/
+/data/results/
+/figures/
