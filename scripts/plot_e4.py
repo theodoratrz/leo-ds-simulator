@@ -73,7 +73,7 @@ def plot_predictor(results_dir, ax):
                     arrowprops=dict(arrowstyle="->", color="dimgrey"))
     ax.set_xlabel("planner-predicted quorum (orbits)")
     ax.set_ylabel("simulated actual quorum (orbits)")
-    ax.set_title("Planner as predictor (E1): slope ~1, constant offset")
+    ax.set_title("Planner as predictor (E1): predicted and observed quorum coincide")
     ax.set_xlim(0, hi)
     ax.set_ylim(0, hi)
     ax.legend()

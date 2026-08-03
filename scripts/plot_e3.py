@@ -60,8 +60,8 @@ def plot(results_dir, output_path):
         ns.append(n)
         rates.append(last_commit_s(d) / 5400)
         byts.append(sum(w["bytes_transferred"] for w in d["windows"]))
-    ax_rate.plot(ns, rates, marker="D", linestyle="--", label="Centralised DS (star)", color="tab:green")
-    ax_bytes.plot(ns, byts, marker="D", linestyle="--", label="Centralised DS (star)", color="tab:green")
+    ax_rate.plot(ns, rates, marker="D", linestyle="--", label="Star", color="tab:green")
+    ax_bytes.plot(ns, byts, marker="D", linestyle="--", label="Star", color="tab:green")
 
     ax_rate.set_title("Time to Last Commit")
     ax_rate.set_xlabel("Node count")
