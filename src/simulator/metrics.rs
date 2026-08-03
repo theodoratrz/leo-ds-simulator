@@ -28,23 +28,15 @@ pub struct ExperimentMetrics {
     pub contract: Option<ContractCheck>,
 }
 
-// End-of-run verification of the DS-contract properties Orbit is meant to
-// provide. Agreement is the safety property; integrity and membership_sound are
-// the structural conditions that let MLS keep its own FS/PCS guarantees (the DS
-// delivers a gap-free, quorum-backed epoch sequence and never mutates state
-// speculatively); termination is liveness under sufficient connectivity.
 #[derive(Debug, Clone, Serialize)]
 pub struct ContractCheck {
     // Epoch Agreement: no two nodes at the same epoch disagree on membership.
     pub agreement: bool,
-    // Every node's epoch equals the number of commits it has applied — epochs
-    // advance one-per-commit, with no gaps, rollbacks or speculative jumps.
+    // Every node's epoch equals the number of commits it has applied 
     pub integrity: bool,
-    // Every node's membership is exactly the founders plus the proposals it has
-    // committed — no membership change occurs without a quorum-backed commit.
+    // Every node's membership is exactly the founders plus the proposals it has committed
     pub membership_sound: bool,
-    // Every raised proposal committed on every node (full liveness). Expected to
-    // be false while a partition is active; true once connectivity is sufficient.
+    // Every raised proposal committed on every node (full liveness). 
     pub termination: bool,
 }
 
@@ -52,9 +44,6 @@ pub struct ContractCheck {
 pub struct EpochCorrectnessCheck {
     // convergence: every node has reached the same epoch
     pub all_same_epoch: bool,
-    // safety (Epoch Agreement): no two nodes at the same epoch disagree on
-    // membership. Holds even when convergence does not (e.g. partitioned nodes
-    // lagging behind are simply at an earlier epoch, not in conflict).
     pub safety_holds: bool,
     pub expected_epoch: u64,
     pub actual_epochs: HashMap<NodeId, u64>,  // node_id -> epoch
@@ -85,12 +74,69 @@ pub struct ProposalMetric {
     pub created_at_ms: u64,
     pub status: ProposalStatus,
     pub node_committed_at_ms: HashMap<NodeId, u64>,
-    // Accumulated propagation latency (ms) each node carried to reach the new
-    // epoch for this proposal. Separate from node_committed_at_ms, which is
-    // trace/orbital time.
+    // Accumulated propagation latency (ms) each node carried to reach the new epoch for this proposal. 
     pub accumulated_latency_ms: HashMap<NodeId, u64>,
-    // E4 part C: planner's predicted earliest quorum time vs the simulated
-    // actual (first commit). Both absolute ms; None outside E4.
     pub predicted_quorum_ms: Option<u64>,
     pub actual_quorum_ms: Option<u64>,
+}
+
+pub fn agreement_holds<'a, I>(nodes: I) -> bool
+where
+    I: IntoIterator<Item = (u64, &'a std::collections::HashSet<NodeId>)>,
+{
+    let mut seen_at_epoch: HashMap<u64, &std::collections::HashSet<NodeId>> = HashMap::new();
+    for (epoch, membership) in nodes {
+        match seen_at_epoch.get(&epoch) {
+            Some(first) => {
+                if *first != membership {
+                    return false;
+                }
+            }
+            None => {
+                seen_at_epoch.insert(epoch, membership);
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod agreement_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn set(ids: &[NodeId]) -> HashSet<NodeId> {
+        ids.iter().copied().collect()
+    }
+
+    #[test]
+    fn agreement_holds_when_same_epoch_agrees() {
+        let a = set(&[0, 1, 2]);
+        let b = set(&[0, 1, 2]);
+        assert!(agreement_holds(vec![(3, &a), (3, &b)]));
+    }
+
+    #[test]
+    fn agreement_rejects_a_fork_at_the_same_epoch() {
+        // the violation the property exists to forbid
+        let a = set(&[0, 1, 2]);
+        let b = set(&[0, 1, 3]);
+        assert!(!agreement_holds(vec![(3, &a), (3, &b)]));
+    }
+
+    #[test]
+    fn agreement_permits_lag_across_epochs() {
+        let behind = set(&[0, 1]);
+        let ahead = set(&[0, 1, 2]);
+        assert!(agreement_holds(vec![(2, &behind), (3, &ahead)]));
+    }
+
+    #[test]
+    fn agreement_rejects_fork_hidden_among_agreeing_epochs() {
+        // guards against a checker that only compares adjacent entries
+        let a = set(&[0, 1]);
+        let b = set(&[0, 1]);
+        let c = set(&[0, 9]);
+        assert!(!agreement_holds(vec![(1, &a), (1, &b), (1, &c)]));
+    }
 }
