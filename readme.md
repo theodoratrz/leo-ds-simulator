@@ -235,3 +235,8 @@ cargo test --release
 **Snapshot pruning.** `MAX_SNAPSHOTS` is 1000 and the largest run produces 13 snapshots, so DAG pruning never fires in any evaluated configuration. Bounded storage is a property of the mechanism, not something these results demonstrate.
 
 **MLS is mocked.** `MlsMock` records applied actions and performs no cryptography. This is a research prototype for the delivery layer, not a secure messaging system, and must not be used as one. `src/bin/mls_poc.rs` separately demonstrates the same interface boundary against a real OpenMLS group and measures real MLS wire sizes; it is standalone and shares no code with the experiments.
+
+## License
+
+### Code
+The code in this repository is licensed under the [MIT License](LICENSE).
