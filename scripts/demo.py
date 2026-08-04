@@ -62,7 +62,7 @@ def periods(ms):
     return f"{p:.0f} orbit{'s' if p != 1 else ''}" if p == int(p) else f"{p:.2f} orbits"
 
 
-def kb(n): return f"{n / 1024:.1f} KB" if n >= 1024 else f"{n} B"
+def kb(n): return f"{n / 1000:.1f} KB" if n >= 1000 else f"{n} B"
 
 
 # --------------------------------------------------------------------------
@@ -254,11 +254,12 @@ def e3():
 
 
 def e4():
-    section("E4", "Does pre-computing the diff before the window help?",
-            "Naive negotiation inside the window, against orbit-aware planning.")
-    say("Same trace, same group. The aware planner works out what each")
-    say("neighbour is missing before the pass opens; the naive one")
-    say("negotiates once the window is already running.")
+    section("E4", "Which peer do you serve when you cannot serve them all?",
+            "Recency ordering, against orbit-aware ranking.")
+    say("Each node can hold only k=2 contacts per slot, so the proposer")
+    say("can seed just one of two disjoint branches. One branch reaches")
+    say("quorum almost at once; the other's internal link opens six orbits")
+    say("later. Same trace, same delivery mode - only the choice differs.")
     print()
     if not DRY and not Path("data/traces/e1_missed16.json").exists():
         logged(["python3", "scripts/gen_e1_trace.py"], "E1 traces regenerated",
@@ -269,11 +270,13 @@ def e4():
         return
     print()
     say(c("Time to quorum", "head"))
-    for mode, name in [("naive", "naive (negotiate in window)"),
-                       ("aware", "orbit-aware (pre-computed)")]:
+    for mode, name in [("naive", "naive (most recently synced)"),
+                       ("aware", "orbit-aware (fastest to quorum)")]:
         d = load(f"data/results/e4/e4_{mode}.json")
         if d:
             result(name, periods(d["proposal_timeline"][0]["actual_quorum_ms"]))
+    say("Ranking by the receiver's onward time-to-quorum finds the")
+    say("fast branch; recency ordering seeds the slow one.")
     beat(1.5)
 
 
@@ -285,7 +288,7 @@ def e5():
     say("orbits. Both arms carry an identical message load.")
     print()
     if not logged(["bash", "scripts/run_e5.sh"], "E5 complete",
-                  "60 simulator runs across 5 availability gaps"):
+                  "30 simulator runs across 5 availability gaps"):
         partial()
     if dry_stub():
         return
