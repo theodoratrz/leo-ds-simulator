@@ -1,10 +1,10 @@
-    use std::collections::HashMap;
+use std::collections::HashMap;
     use bincode;
     use std::collections::BTreeMap;
 
     use rand::{Rng, SeedableRng, rngs::StdRng};
 
-    use crate::{dag::{Event, EventType, Hash, MembershipAction, NodeId}, node::Node, schedule::ScheduleEntry, simulator::{ablation::{ExperimentGoal, SimConfig, SimMode}, contact::ContactWindow, metrics::{EpochCorrectnessCheck, ExperimentMetrics, ProposalMetric, ProposalStatus, WindowMetrics, ContractCheck}}};
+    use crate::{dag::{Event, Hash, MembershipAction, NodeId}, node::Node, schedule::ScheduleEntry, simulator::{ablation::{ExperimentGoal, SimConfig, SimMode}, contact::ContactWindow, metrics::{EpochCorrectnessCheck, ExperimentMetrics, ProposalMetric, ProposalStatus, WindowMetrics, ContractCheck}}};
 
     pub struct Simulator {
         pub nodes: HashMap<NodeId, Node>,
@@ -13,6 +13,8 @@
         pub config: SimConfig,
         pub metrics: ExperimentMetrics,
         pub proposal_timeline: HashMap<Hash, ProposalMetric>,
+        // Index of the first window after which Agreement was observed to fail
+        pub agreement_violated_at: Option<usize>,
     }
 
     impl Simulator {
@@ -23,6 +25,7 @@
                 clock: 0,
                 config: config.clone(),
                 proposal_timeline: HashMap::new(), 
+                agreement_violated_at: None,
                 metrics: ExperimentMetrics {
                     config,
                     windows: vec![],
@@ -37,10 +40,6 @@
 
         pub fn create_proposal(&mut self, proposer: NodeId, target: NodeId, action: MembershipAction) {
             if let Some(node) = self.nodes.get_mut(&proposer) {
-                // Record the planner's quorum-time prediction (E4 part C), except
-                // for E3, which fires many sequential proposals over large graphs
-                // — running the planner each time is costly and E3 doesn't use the
-                // prediction. Proposal behaviour is otherwise identical.
                 let predict = !matches!(self.config.goal, Some(ExperimentGoal::E3 { .. }));
                 let result = if predict {
                     node.plan_and_propose(target, action.clone(), self.clock)
@@ -66,41 +65,6 @@
                 }
             }
         }
-        fn update_proposal_metrics_from_events(&mut self, events: &[Event], node_id: NodeId, clock: u64) {
-            for event in events {
-                match &event.event_type {
-                    EventType::Commit { proposals, .. } => {
-                        for proposal_hash in proposals {
-                            let acc = self.nodes.get(&node_id)
-                                .and_then(|n| n.proposal_quorum_latency.get(proposal_hash).copied());
-                            if let Some(metric) = self.proposal_timeline.get_mut(proposal_hash) {
-                                metric.node_committed_at_ms.insert(node_id, clock);
-                                if let Some(a) = acc {
-                                    metric.accumulated_latency_ms.insert(node_id, a);
-                                }
-                                if metric.status == ProposalStatus::Pending {
-                                    metric.status = ProposalStatus::Committed;
-                                }
-                            }
-                        }
-                    }
-                    EventType::Reject { proposal_id } => {
-                        // Check if reject quorum is met
-                        if let Some(node) = self.nodes.get(&node_id) {
-                            if node.quorum.has_rejected(proposal_id) {
-                                if let Some(metric) = self.proposal_timeline.get_mut(proposal_id) {
-                                    if metric.status == ProposalStatus::Pending {
-                                        metric.status = ProposalStatus::Rejected { at_ms: clock };
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-
         // Runs the full simulation over all contact windows.
        pub fn run(&mut self) {
             eprintln!("Starting run...");
@@ -121,10 +85,10 @@
             // Populate each node's contact schedule from the trace
             for w in &self.windows {
                 if let Some(node) = self.nodes.get_mut(&w.node_a) {
-                    node.scheduler.add_entry(ScheduleEntry::new(w.node_b, w.start_ms, w.duration_ms));
+                    node.scheduler.add_entry(ScheduleEntry::new(w.node_b, w.duration_ms));
                 }
                 if let Some(node) = self.nodes.get_mut(&w.node_b) {
-                    node.scheduler.add_entry(ScheduleEntry::new(w.node_a, w.start_ms, w.duration_ms));
+                    node.scheduler.add_entry(ScheduleEntry::new(w.node_a, w.duration_ms));
                 }
             }
 
@@ -139,15 +103,13 @@
             }
 
             eprintln!("Starting window loop: {} time slots", by_time.len());
+            let mut msg_seq: u64 = 0; // monotonic id for background traffic payloads
             for (i, (_, mut slot_windows)) in by_time.into_iter().enumerate() {
                 if i % 5 == 0 {
                     eprintln!("Processing time slot {}", i);
                 }
 
                 if let Some(k) = self.config.terminal_budget {
-                    // E4: each node has k terminals. Create any pending proposal
-                    // at slot start, then service the top-k contacts per node
-                    // (orbit-aware ranking vs recency).
                     let slot_time = slot_windows.first().map(|w| w.start_ms).unwrap_or(0);
                     self.clock = slot_time;
                     self.check_and_propose_for_goal();
@@ -155,8 +117,25 @@
                     for w in selected {
                         self.clock = w.start_ms;
                         self.run_contact(&w);
+                        let widx = self.metrics.windows.len().saturating_sub(1);
+                        self.check_agreement_invariant(widx);
                     }
                 } else {
+                    // Background traffic: one generator per cluster emits traffic_rate
+                    if self.config.traffic_rate > 0 {
+                        let st = slot_windows.first().map(|w| w.start_ms).unwrap_or(0);
+                        self.clock = st;
+                        let n = self.config.node_count as u64;
+                        let generators = [0u64, n - 1];
+                        for g in generators {
+                            if self.nodes.contains_key(&g) {
+                                for _ in 0..self.config.traffic_rate {
+                                    self.nodes.get_mut(&g).unwrap().emit_app_message(msg_seq);
+                                    msg_seq += 1;
+                                }
+                            }
+                        }
+                    }
                     slot_windows.sort_by_key(|w| {
                         if self.config.mode == SimMode::Centralised {
                             return std::cmp::Reverse(0u64);
@@ -169,6 +148,8 @@
                         self.clock = w.start_ms;
                         self.check_and_propose_for_goal();
                         self.run_contact(&w);
+                        let widx = self.metrics.windows.len().saturating_sub(1);
+                        self.check_agreement_invariant(widx);
                     }
                 }
             }
@@ -182,15 +163,10 @@
             let all_same = epoch_values.len() == 1;
 
             // Safety (Epoch Agreement): group nodes by epoch; within each epoch
-            // every node must agree on membership. A lagging partitioned node is
-            // at an *earlier* epoch, so it never conflicts — this separates a
-            // genuine safety violation from mere incomplete convergence.
-            let mut membership_by_epoch: HashMap<u64, Vec<&std::collections::HashSet<NodeId>>> = HashMap::new();
-            for node in self.nodes.values() {
-                membership_by_epoch.entry(node.current_epoch).or_default().push(&node.membership);
-            }
-            let safety_holds = membership_by_epoch.values()
-                .all(|memberships| memberships.windows(2).all(|w| w[0] == w[1]));
+            // every node must agree on membership
+            let safety_holds = crate::simulator::metrics::agreement_holds(
+                self.nodes.values().map(|nd| (nd.current_epoch, &nd.membership)),
+            );
 
             let expected = self.proposal_timeline.values()
             .filter(|m| m.status == ProposalStatus::Committed)
@@ -204,15 +180,11 @@
                 actual_epochs,
                 epoch_matches_expected: all_same && actual == expected,
             });
-            // E4 part C: actual quorum time = earliest commit across nodes
             for metric in self.proposal_timeline.values_mut() {
                 metric.actual_quorum_ms = metric.node_committed_at_ms.values().min().copied();
             }
             // Catch-up latency: per committed proposal, the spread from the first
-            // node to commit (quorum reached) to the last (stragglers caught up) —
-            // i.e. how long lagging nodes take to catch up once a commit exists.
-            // Convergence time: from proposal creation to full group convergence,
-            // recorded only when every node committed the proposal.
+            // node to commit to the last
             let node_count = self.config.node_count;
             let mut ordered: Vec<&ProposalMetric> = self.proposal_timeline.values().collect();
             ordered.sort_by_key(|m| m.created_at_ms);
@@ -230,8 +202,9 @@
             }
             self.metrics.proposal_timeline = self.proposal_timeline.values().cloned().collect();
 
-            // DS-contract verification (see ContractCheck).
-            let agreement = self.metrics.epoch_correctness.iter().all(|e| e.safety_holds);
+            // DS-contract verification
+            let agreement = self.metrics.epoch_correctness.iter().all(|e| e.safety_holds)
+                && self.agreement_violated_at.is_none();
             // integrity: epoch advances one-per-commit, no gaps or speculative jumps.
             let integrity = self.nodes.values()
                 .all(|nd| nd.current_epoch as usize == nd.committed_proposals.len());
@@ -257,23 +230,20 @@
                 membership_sound,
                 termination,
             });
-            //eprintln!("Done.");
         }
 
         // Simulates a single contact window between two nodes.
         pub fn run_contact(&mut self, window: &ContactWindow) {
             if self.config.mode == SimMode::Centralised {
                 self.run_contact_centralised(window);
+                let widx = self.metrics.windows.len().saturating_sub(1);
+                self.check_agreement_invariant(widx);
                 return;
             }
 
             let neg_cost = self.config.mode.neg_cost();
             let lat = self.config.propagation_latency_ms;
             let hop_cost = neg_cost * 2 * lat; // negotiation delay charged on this hop
-            // Window gate: negotiation must complete within the window, else the
-            // sync spills and is retried at the next scheduled window with this
-            // peer (one orbital period later). Short (neg_cost 0) never spills;
-            // its cost shows up as redundant bytes, not as a missed window.
             if lat > 0 && hop_cost > window.duration_ms {
                 self.record_window_metrics(window, 0, 0, 0.0, false);
                 return;
@@ -289,6 +259,12 @@
                         let n = self.nodes.get(&window.node_b).unwrap();
                         n.events_to_send(n.sync_manager.get_last_known_head(window.node_a))
                     };
+                    (a, b)
+                }
+                SimMode::FullResync => {
+                    // Naive: push the whole post-snapshot state every contact
+                    let a = self.nodes.get(&window.node_a).unwrap().events_to_send(None);
+                    let b = self.nodes.get(&window.node_b).unwrap().events_to_send(None);
                     (a, b)
                 }
                 SimMode::Normal | SimMode::Off => {
@@ -339,9 +315,9 @@
             self.apply_events_and_update_state(window, events_a_to_b, events_b_to_a, 0, 1.0, true);
         }
 
-        /// Deliver events from `from` to `to`, carrying accumulated latency: each
-        /// event arrives with the sender's accumulated latency plus this hop's
-        /// negotiation cost, min-combined if already held via another path.
+        // Deliver events from src to dest, carrying accumulated latency: each event arrives
+        //  with the sender's accumulated latency plus this hop's negotiation cost,
+        //  min-combined if already held via another path.
         fn deliver(&mut self, from: NodeId, to: NodeId, events: &[Event], hop_cost: u64) {
             let sender_lat: Vec<u64> = {
                 let f = self.nodes.get(&from).unwrap();
@@ -361,12 +337,10 @@
         fn apply_events_and_update_state(&mut self, window: &ContactWindow, events_a_to_b: Vec<Event>, events_b_to_a: Vec<Event>, hop_cost: u64, utilisation: f64, sync_complete: bool) {
             self.deliver(window.node_a, window.node_b, &events_a_to_b, hop_cost);
             self.deliver(window.node_b, window.node_a, &events_b_to_a, hop_cost);
-            let new_events_a = self.nodes.get_mut(&window.node_a).unwrap().process_events(self.clock);
-            let new_events_b = self.nodes.get_mut(&window.node_b).unwrap().process_events(self.clock);
+            self.nodes.get_mut(&window.node_a).unwrap().process_events(self.clock);
+            self.nodes.get_mut(&window.node_b).unwrap().process_events(self.clock);
             self.record_commits(window.node_a, self.clock);
             self.record_commits(window.node_b, self.clock);
-            //self.update_proposal_metrics_from_events(&new_events_a, window.node_a, self.clock);
-            //self.update_proposal_metrics_from_events(&new_events_b, window.node_b, self.clock);
             self.nodes.get_mut(&window.node_a).unwrap().rebuild_merkle_tree();
             self.nodes.get_mut(&window.node_b).unwrap().rebuild_merkle_tree();
             let node_a_tip = self.nodes.get(&window.node_a).unwrap().get_tip();
@@ -417,12 +391,6 @@
                 }
             }
             Some(ExperimentGoal::Concurrent { count }) => {
-                // Every one of the first `count` nodes wants to add a distinct
-                // external member. Deterministic epoch ownership serialises them:
-                // a node proposes its Add only at an epoch it owns, so each epoch
-                // sees exactly one proposal and the safe single-proposer path
-                // applies. All `count` adds commit across `count` consecutive
-                // epochs, in owner order.
                 let n = self.config.node_count;
                 for proposer in 0..count as NodeId {
                     let target = (n as NodeId) + proposer;
@@ -457,38 +425,24 @@
             let leaves_b_set: std::collections::HashSet<_> = leaves_b.iter().copied().collect();
             
             let missing_at_b: Vec<_> = leaves_a.iter()
-                .filter(|h| !leaves_b_set.contains(*h))
-                .copied()
-                .collect();
+                .filter(|h| !leaves_b_set.contains(*h)).copied().collect();
             
             let missing_at_a: Vec<_> = leaves_b.iter()
-                .filter(|h| !leaves_a_set.contains(*h))
-                .copied()
-                .collect();
+                .filter(|h| !leaves_a_set.contains(*h)).copied().collect();
             
             let events_a_to_b: Vec<Event> = missing_at_b.iter()
-                .filter_map(|h| node_a.dag.get_event(h).cloned())
-                .collect();
+                .filter_map(|h| node_a.dag.get_event(h).cloned()).collect();
             
             let events_b_to_a: Vec<Event> = missing_at_a.iter()
-                .filter_map(|h| node_b.dag.get_event(h).cloned())
-                .collect();
+                .filter_map(|h| node_b.dag.get_event(h).cloned()).collect();
             
             (events_a_to_b, events_b_to_a)
         }
 
-        /// Greedy terminal-constrained matching for a slot. Each window is
-        /// scored — orbit-aware by the earliest quorum time reachable through
-        /// either endpoint, naive by recency — then serviced best-first,
-        /// skipping any whose endpoints have used their k terminals.
+        // Greedy terminal-constrained matching for a slot. 
         fn select_windows_with_budget(&self, windows: Vec<ContactWindow>, k: usize, slot_time: u64) -> Vec<ContactWindow> {
             let score = |w: &ContactWindow| -> (u64, u64, NodeId, NodeId) {
                 if self.config.orbit_aware_planning {
-                    // Score by the RECEIVER's onward quorum time: a window that
-                    // hands the proposal to the endpoint from which quorum is
-                    // soonest reachable ranks first. Scoring the receiver (not
-                    // the min over both ends) avoids the sender/hub's optimistic
-                    // value dominating every window it touches.
                     let a_has = self.nodes[&w.node_a].has_proposal();
                     let b_has = self.nodes[&w.node_b].has_proposal();
                     match (a_has, b_has) {
@@ -521,6 +475,21 @@
                 }
             }
             selected
+        }
+
+
+        // Check Agreement now, recording the first window at which it fails.
+        // Called after every contact so that a transient violation cannot hide.
+        fn check_agreement_invariant(&mut self, window_index: usize) {
+            if self.agreement_violated_at.is_some() {
+                return;
+            }
+            let holds = crate::simulator::metrics::agreement_holds(
+                self.nodes.values().map(|nd| (nd.current_epoch, &nd.membership)),
+            );
+            if !holds {
+                self.agreement_violated_at = Some(window_index);
+            }
         }
 
         fn record_window_metrics(&mut self, window: &ContactWindow, events_transferred: usize, bytes_transferred: usize, window_utilisation: f64, sync_complete: bool) {
