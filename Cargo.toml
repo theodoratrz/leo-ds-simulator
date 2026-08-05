@@ -1,6 +1,7 @@
 
 [package]
 name = "catchup-simulator"
+license = "MIT"
 version = "0.1.0"
 edition = "2024"
 description = "An orbit-aware catch-up mechanism for delay-tolerant networks" 
