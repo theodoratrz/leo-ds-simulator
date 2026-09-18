@@ -12,3 +12,4 @@ demo-run.log
 /data/traces/
 /data/results/
 /figures/
+data/.DS_Store
